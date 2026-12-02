@@ -221,6 +221,15 @@ impl Prepared {
         &self.rules
     }
 
+    /// Whether any unit of `side` has rapid fire against any unit type on the other side.
+    /// If not, every unit fires exactly once a round.
+    pub fn can_chain(&self, side: Side) -> bool {
+        match side {
+            Side::Attacker => self.chains_att.iter().any(|&c| c),
+            Side::Defender => self.chains_def.iter().any(|&c| c),
+        }
+    }
+
     /// The instant-calculation winner if this battle is decided without rounds (section 3.8).
     pub fn instant(&self) -> Option<Winner> {
         self.instant

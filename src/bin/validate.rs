@@ -14,22 +14,27 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use ogame_battle_simulator::engine::rebuilt;
-use ogame_battle_simulator::json::{unit_map, BattleJson};
+use ogame_battle_simulator::json::{unit_map, BattleJson, RoundJson};
 use ogame_battle_simulator::mc::{self, Dist, Summary};
 use ogame_battle_simulator::rng::{mix64, Rng};
 use ogame_battle_simulator::{
-    BounceRule, ExplosionCheck, Outcome, Prepared, Rules, Side, Universe, Winner, VERSION,
+    Battle, BounceRule, ExplosionCheck, Fleet, Outcome, Prepared, Rules, Side, Universe, Winner,
+    VERSION,
 };
 
 const USAGE: &str = "usage: validate <dir> [--runs N] [--seed S] [--seeds K] [--worst K] [--per-battle] [--detail ID]
                 [--bounce max|current] [--explosion every|hull] [--rf-living on|off] [--integer-stats on|off]
                 [--only ID,ID...]
                 [--instant RATIO|off] [--rf SHOOTER:TARGET=N]... [--repair-below N] [--shield-step on|off]
+                [--teacher]
 
 Replays every battle JSON in <dir> N times (default 1000) and prints accuracy metrics.
 With --seeds K > 1 the corpus is replayed with seeds S..S+K-1 and the headline numbers are
 printed as mean ± sd across seeds. The rule switches override the defaults to compare
-variants of open rules. Exits 1 if no battle is selected or any selected battle fails.";
+variants of open rules. --teacher adds teacher-forced rounds: each real round from round 2
+on is simulated alone, from the composition the report gives at its start, so its shots
+and strength are compared without the drift of earlier rounds. Exits 1 if no battle is
+selected or any selected battle fails.";
 
 /// Battles where one side's weapon strength is this many times the other's are reported
 /// in their own stratum, whatever the instant-calculation switch says.
@@ -108,6 +113,13 @@ struct BattleResult {
     losses: Vec<Cmp>,
     lost_value: Vec<Cmp>,
     round_cmps: Vec<RoundCmp>,
+    /// With `--teacher`: rounds 2 and later, each simulated alone from the report's own
+    /// composition at its start (see `teacher_forced`).
+    teacher: Vec<RoundCmp>,
+    /// With `--teacher`: side-rounds where no shot can chain (no rapid fire against any
+    /// target type present), so hits and strength are certain: (round, hits exact, strength
+    /// exact, relative strength residual).
+    exact_rounds: Vec<(usize, bool, bool, f64)>,
     /// Units killed per round, side and type (`stat` unused), against the runs that reached
     /// that round.
     round_kills: Vec<RoundCmp>,
@@ -163,6 +175,7 @@ struct Opts {
     seeds: u64,
     worst: usize,
     per_battle: bool,
+    teacher: bool,
     rules: Rules,
 }
 
@@ -174,6 +187,7 @@ fn parse_args() -> Result<Opts, String> {
     let mut seeds = 1;
     let mut worst = 10;
     let mut per_battle = false;
+    let mut teacher = false;
     let mut detail = None;
     let mut only: Vec<String> = Vec::new();
     let mut rules = corpus_rules();
@@ -187,6 +201,7 @@ fn parse_args() -> Result<Opts, String> {
             "--seeds" => seeds = next(&mut args, &a)?.parse().map_err(|_| "bad --seeds")?,
             "--worst" => worst = next(&mut args, &a)?.parse().map_err(|_| "bad --worst")?,
             "--per-battle" => per_battle = true,
+            "--teacher" => teacher = true,
             "--detail" => detail = Some(next(&mut args, &a)?),
             "--bounce" => {
                 rules.bounce = match next(&mut args, &a)?.as_str() {
@@ -274,6 +289,7 @@ fn parse_args() -> Result<Opts, String> {
         seeds: seeds.max(1),
         worst,
         per_battle,
+        teacher,
         rules,
     })
 }
@@ -506,6 +522,13 @@ fn evaluate(
         }
     }
 
+    let (teacher, exact_rounds) = match log {
+        Some(log) if opts.teacher && stratum == Stratum::Fight => {
+            teacher_forced(&battle, log, opts, seed)?
+        }
+        _ => Default::default(),
+    };
+
     let moon = bj
         .moon
         .as_ref()
@@ -579,6 +602,8 @@ fn evaluate(
         losses,
         lost_value,
         round_cmps,
+        teacher,
+        exact_rounds,
         round_kills,
         reach,
         rounds_unreached,
@@ -589,6 +614,106 @@ fn evaluate(
         loot_without_win,
         score,
     })
+}
+
+type TeacherForced = (Vec<RoundCmp>, Vec<(usize, bool, bool, f64)>);
+
+/// Teacher forcing (`--teacher`): every real round from round 2 on is simulated alone, from
+/// the composition the report gives at its start (the starting units minus the real kills of
+/// earlier rounds). Shields regenerate every round and hull damage changes neither who fires
+/// nor rapid fire, so shots and strength depend only on that composition: they test the
+/// mechanics without the drift that free-running rounds carry. Hull damage from earlier
+/// rounds is unknown, so every unit starts the round with a full hull: kills and absorbed are
+/// biased (fewer deaths, so fewer wasted shots and more absorbed) and are not compared.
+/// Battles with more than one fleet on a side are skipped, because the report's kills don't
+/// say which fleet lost them.
+fn teacher_forced(
+    battle: &Battle,
+    log: &[RoundJson],
+    opts: &Opts,
+    seed: u64,
+) -> Result<TeacherForced, String> {
+    let (mut cmps, mut exact) = (Vec::new(), Vec::new());
+    if battle.attackers.len() != 1 || battle.defenders.len() != 1 {
+        return Ok((cmps, exact));
+    }
+    let rules = Rules {
+        max_rounds: 1,
+        instant_ratio: None,
+        ..opts.rules.clone()
+    };
+    let mut comp: [BTreeMap<u16, u64>; 2] = [
+        battle.attackers[0].units.iter().copied().collect(),
+        battle.defenders[0].units.iter().copied().collect(),
+    ];
+    for (ri, r) in log.iter().enumerate() {
+        if ri > 0 {
+            let fleet = |si: usize, f: &Fleet| Fleet {
+                units: comp[si]
+                    .iter()
+                    .filter(|(_, &n)| n > 0)
+                    .map(|(&u, &n)| (u, n))
+                    .collect(),
+                ..f.clone()
+            };
+            let b = Battle {
+                attackers: vec![fleet(0, &battle.attackers[0])],
+                defenders: vec![fleet(1, &battle.defenders[0])],
+            };
+            let prep = Prepared::new(&b, &rules).map_err(|e| e.to_string())?;
+            if prep.total_units(Side::Attacker) == 0 || prep.total_units(Side::Defender) == 0 {
+                return Err(format!("round {} starts with an empty side", ri + 1));
+            }
+            let outs = mc::run(&prep, opts.runs, mix64(seed ^ (ri as u64 + 1)));
+            for (side, real) in [(Side::Attacker, &r.a), (Side::Defender, &r.d)] {
+                let stat_of = |o: &Outcome| {
+                    let rs = &o.round_stats[0];
+                    if side == Side::Attacker {
+                        rs.attacker
+                    } else {
+                        rs.defender
+                    }
+                };
+                for (stat, &real_value) in real.iter().take(2).enumerate() {
+                    let vals: Vec<f64> = outs
+                        .iter()
+                        .map(|o| match stat {
+                            0 => stat_of(o).strength,
+                            _ => stat_of(o).hits as f64,
+                        })
+                        .collect();
+                    cmps.push(RoundCmp {
+                        round: ri + 1,
+                        stat,
+                        cmp: Cmp::new(&Dist::new(vals), real_value, 1.0),
+                    });
+                }
+                if !prep.can_chain(side) {
+                    let shooters = match side {
+                        Side::Attacker => prep.attacker_groups(),
+                        Side::Defender => prep.defender_groups(),
+                    };
+                    let strength: f64 = shooters.iter().map(|g| g.damage * g.count as f64).sum();
+                    let hits: u64 = shooters.iter().map(|g| g.count).sum();
+                    exact.push((
+                        ri + 1,
+                        hits as f64 == real[1],
+                        strength == real[0],
+                        (real[0] - strength) / strength.max(1.0),
+                    ));
+                }
+            }
+        }
+        for (si, m) in [(0, &r.killed_a), (1, &r.killed_d)] {
+            for (u, n) in unit_map(m).map_err(|e| e.to_string())? {
+                let c = comp[si].entry(u).or_default();
+                *c = c
+                    .checked_sub(n)
+                    .ok_or("the report kills more units than it has")?;
+            }
+        }
+    }
+    Ok((cmps, exact))
 }
 
 fn print_detail(
@@ -906,23 +1031,48 @@ fn print_round_kills(results: &[BattleResult]) {
 }
 
 fn print_rounds(results: &[BattleResult]) {
+    if !print_round_table(
+        results,
+        "per round, fight stratum",
+        &|r| &r.round_cmps,
+        &["strength", "hits", "absorbed"],
+    ) {
+        return;
+    }
+    let unreached: usize = results
+        .iter()
+        .filter(|r| r.stratum == Stratum::Fight)
+        .map(|r| r.rounds_unreached)
+        .sum();
+    if unreached > 0 {
+        println!("(real rounds never reached by any run: {unreached}. This table leaves them out; the headline rnd-p and the score count each of their numbers as p 0)");
+    }
+}
+
+fn print_round_table(
+    results: &[BattleResult],
+    title: &str,
+    pick: &dyn Fn(&BattleResult) -> &Vec<RoundCmp>,
+    stats: &[&str],
+) -> bool {
     let cmps: Vec<&RoundCmp> = results
         .iter()
         .filter(|r| r.stratum == Stratum::Fight)
-        .flat_map(|r| &r.round_cmps)
+        .flat_map(pick)
         .collect();
     if cmps.is_empty() {
-        return;
+        return false;
     }
     println!();
-    println!("per round, fight stratum. Per stat: mean relative error of the simulated mean | value-weighted error | share of real values in the simulated 5-95% band | mean two-sided p");
-    println!(
-        "{:<6} {:>4} {:>30} {:>30} {:>30}",
-        "round", "n", "strength", "hits", "absorbed"
-    );
+    println!("{title}. Per stat: mean relative error of the simulated mean | value-weighted error | share of real values in the simulated 5-95% band | mean two-sided p");
+    print!("{:<6} {:>4}", "round", "n");
+    for s in stats {
+        print!(" {s:>30}");
+    }
+    println!();
     let max_round = cmps.iter().map(|c| c.round).max().unwrap_or(0);
     let row = |label: String, sel: &dyn Fn(&RoundCmp) -> bool| {
-        let per_stat: Vec<String> = (0..3)
+        let per_stat: Vec<String> = (0..stats.len())
             .map(|s| {
                 let v: Vec<&Cmp> = cmps
                     .iter()
@@ -939,23 +1089,48 @@ fn print_rounds(results: &[BattleResult]) {
             })
             .collect();
         let n = cmps.iter().filter(|c| c.stat == 0 && sel(c)).count();
-        println!(
-            "{:<6} {:>4} {:>30} {:>30} {:>30}",
-            label, n, per_stat[0], per_stat[1], per_stat[2]
-        );
+        print!("{label:<6} {n:>4}");
+        for p in &per_stat {
+            print!(" {p:>30}");
+        }
+        println!();
     };
     for r in 1..=max_round {
-        row(r.to_string(), &|c: &RoundCmp| c.round == r);
+        if cmps.iter().any(|c| c.round == r) {
+            row(r.to_string(), &|c: &RoundCmp| c.round == r);
+        }
     }
     row("all".into(), &|_| true);
-    let unreached: usize = results
+    true
+}
+
+/// `--teacher`: rounds 2+ simulated alone from the report's composition, and the side-rounds
+/// whose hits and strength are certain.
+fn print_teacher(results: &[BattleResult]) {
+    if !print_round_table(
+        results,
+        "teacher-forced rounds (each simulated alone from the report's composition at its start; full hulls, so kills and absorbed are not compared), fight stratum",
+        &|r| &r.teacher,
+        &["strength", "hits"],
+    ) {
+        return;
+    }
+    let exact: Vec<&(usize, bool, bool, f64)> = results
         .iter()
         .filter(|r| r.stratum == Stratum::Fight)
-        .map(|r| r.rounds_unreached)
-        .sum();
-    if unreached > 0 {
-        println!("(real rounds never reached by any run: {unreached}. This table leaves them out; the headline rnd-p and the score count each of their numbers as p 0)");
-    }
+        .flat_map(|r| &r.exact_rounds)
+        .collect();
+    let off: Vec<f64> = exact.iter().filter(|e| !e.2).map(|e| e.3).collect();
+    println!(
+        "certain side-rounds (no rapid fire possible), rounds 2+: n={}, hits exact {}, strength exact {}; strength residuals where not exact: n={}, mean {}, range {} to {}",
+        exact.len(),
+        exact.iter().filter(|e| e.1).count(),
+        exact.iter().filter(|e| e.2).count(),
+        off.len(),
+        pct(mean(off.iter().copied())),
+        pct(off.iter().copied().fold(f64::INFINITY, f64::min)),
+        pct(off.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+    );
 }
 
 fn print_post(results: &[BattleResult], rules: &Rules) {
@@ -1175,6 +1350,7 @@ fn main() -> ExitCode {
     println!();
     print_headline(results);
     print_rounds(results);
+    print_teacher(results);
     print_round_kills(results);
     print_post(results, &opts.rules);
     if per_seed.len() > 1 {
