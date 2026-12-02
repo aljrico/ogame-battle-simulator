@@ -28,11 +28,6 @@ impl UnitStats {
         (400..500).contains(&self.id)
     }
 
-    /// Ships and defenses fight; missiles (id >= 500) never take part in combat.
-    pub fn is_combatant(&self) -> bool {
-        self.id < 500
-    }
-
     /// Total build cost (metal + crystal + deuterium), the unit of the reports' "lost" field.
     pub fn total_cost(&self) -> f64 {
         self.metal + self.crystal + self.deuterium
@@ -40,6 +35,12 @@ impl UnitStats {
 }
 
 include!(concat!(env!("OUT_DIR"), "/data_tables.rs"));
+
+/// Interplanetary (503) and anti-ballistic (502) missiles. They are not in the unit table
+/// because they never take part in combat; a battle may still list them.
+pub fn is_missile(id: u16) -> bool {
+    matches!(id, 502 | 503)
+}
 
 /// Index of a unit id into [`UNITS`], or `None` if the id is unknown.
 pub fn unit_index(id: u16) -> Option<usize> {

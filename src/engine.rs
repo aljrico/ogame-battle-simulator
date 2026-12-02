@@ -33,12 +33,15 @@ impl Winner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     UnknownUnit(u16),
+    /// A side has more units than a `u64` (or, for the unit array, a `usize`) can count.
+    TooManyUnits,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::UnknownUnit(id) => write!(f, "unknown unit id {id}"),
+            Error::TooManyUnits => write!(f, "too many units on one side"),
         }
     }
 }
@@ -86,6 +89,7 @@ pub struct Prepared {
 impl Prepared {
     pub fn new(battle: &Battle, rules: &Rules) -> Result<Self, Error> {
         let mut groups = Vec::new();
+        let mut side_total = [0u64; 2];
         for (side, fleets) in [
             (Side::Attacker, &battle.attackers),
             (Side::Defender, &battle.defenders),
@@ -94,24 +98,33 @@ impl Prepared {
                 // Firing order within a side: fleet by fleet, unit ids ascending (section 3.3).
                 let mut units: Vec<(u16, u64)> = Vec::new();
                 for &(id, n) in &fleet.units {
-                    let stats = data::unit(id).ok_or(Error::UnknownUnit(id))?;
-                    if n == 0 || !stats.is_combatant() {
+                    // Missiles can sit in a planet's inventory but never fight (section 3).
+                    if data::is_missile(id) {
+                        continue;
+                    }
+                    data::unit(id).ok_or(Error::UnknownUnit(id))?;
+                    if n == 0 {
                         continue;
                     }
                     match units.iter_mut().find(|(u, _)| *u == id) {
-                        Some((_, c)) => *c += n,
+                        Some((_, c)) => *c = c.checked_add(n).ok_or(Error::TooManyUnits)?,
                         None => units.push((id, n)),
                     }
+                    let t = &mut side_total[side as usize];
+                    *t = t.checked_add(n).ok_or(Error::TooManyUnits)?;
                 }
                 units.sort_unstable();
-                let wm = 1.0 + fleet.tech.weapon / 100.0;
-                let sm = 1.0 + fleet.tech.shield / 100.0;
-                let am = 1.0 + fleet.tech.armour / 100.0;
+                // Section 2: stat × (100 + pct) / 100. Multiplying before dividing keeps whole
+                // results exact: 50 × (1 + 130 / 100) is 114.99999999999999 in floating point
+                // and would floor to 114, while 50 × 230 / 100 is exactly 115.
+                let t = &fleet.tech;
                 for (id, count) in units {
                     let s = data::unit(id).expect("checked above");
-                    let weapon = s.weapon * wm;
-                    let (mut shield, mut hull) =
-                        (s.shield * sm, s.structural_integrity / 10.0 * am);
+                    let weapon = s.weapon * (100.0 + t.weapon) / 100.0;
+                    let (mut shield, mut hull) = (
+                        s.shield * (100.0 + t.shield) / 100.0,
+                        s.structural_integrity * (100.0 + t.armour) / 1000.0,
+                    );
                     if rules.integer_stats {
                         shield = shield.floor();
                         hull = hull.floor().max(1.0);
@@ -133,6 +146,10 @@ impl Prepared {
                     });
                 }
             }
+        }
+        // The unit array of each side is materialized per run.
+        if side_total.iter().any(|&n| usize::try_from(n).is_err()) {
+            return Err(Error::TooManyUnits);
         }
         let n_attacker = groups
             .iter()
@@ -195,16 +212,22 @@ fn side_strength(groups: &[Group]) -> f64 {
     groups.iter().map(|g| g.weapon * g.count as f64).sum()
 }
 
+/// Rapid fire of `shooter` against `target`: the data table, then the rule overrides.
+fn rapidfire(shooter: u16, target: u16, rules: &Rules) -> u32 {
+    let mut n = data::rapidfire(shooter, target);
+    for &(a, b, m) in &rules.rapidfire_overrides {
+        if a == shooter && b == target {
+            n = m;
+        }
+    }
+    n
+}
+
 fn rf_table(shooters: &[Group], targets: &[Group], rules: &Rules) -> Vec<u64> {
     let mut t = Vec::with_capacity(shooters.len() * targets.len());
     for s in shooters {
         for g in targets {
-            let mut n = data::rapidfire(s.unit, g.unit);
-            for &(a, b, m) in &rules.rapidfire_overrides {
-                if a == s.unit && b == g.unit {
-                    n = m;
-                }
-            }
+            let n = rapidfire(s.unit, g.unit, rules);
             // Section 3.6: after a shot at this type, fire again with probability (n-1)/n.
             t.push(if n > 1 {
                 chance_threshold((n - 1) as f64 / n as f64)
@@ -232,10 +255,16 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
     // Extra conditions (section 3.8), all conservative: the strong side's fire gets through
     // every weak unit type's shield, it has enough armed units to aim at every weak unit,
     // and the weak side cannot even bring one strong unit into explosion range in six rounds.
+    // "Gets through" means more than not bouncing: one round of the strong side's
+    // non-bouncing shots, all on one weak unit and without rapid fire, must exceed its
+    // shield, or no weak unit of that type can ever lose hull.
     let gets_through = weak.iter().all(|w| {
-        strong
+        let concentrated: f64 = strong
             .iter()
-            .any(|s| s.damage > 0.0 && s.damage >= w.bounce_below)
+            .filter(|s| s.damage > 0.0 && s.damage >= w.bounce_below)
+            .map(|s| s.damage * s.count as f64)
+            .sum();
+        concentrated > w.shield
     });
     let armed: u64 = strong
         .iter()
@@ -248,7 +277,7 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
         .flat_map(|w| {
             strong
                 .iter()
-                .map(move |s| data::rapidfire(w.unit, s.unit) as f64)
+                .map(move |s| rapidfire(w.unit, s.unit, rules) as f64)
         })
         .fold(1.0, f64::max);
     let weak_damage: f64 = weak.iter().map(|w| w.damage * w.count as f64).sum::<f64>()

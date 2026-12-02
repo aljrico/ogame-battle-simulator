@@ -270,3 +270,103 @@ fn debris_and_moon_chance() {
     assert_eq!(o.debris(&p), [60_000.0, 60_000.0, 0.0]);
     assert_eq!(o.moon_chance(&p), 1);
 }
+
+#[test]
+fn tech_scaling_is_exact_at_whole_numbers() {
+    // Section 2: 50 × (1 + 130/100) is 114.99999999999999 in floating point; the engine
+    // must fire 115. Same boundary for shield (10 × 230 / 100 = 23) and hull
+    // (4000 × 230 / 1000 = 920).
+    let b = battle(fleet(130.0, &[(204, 1)]), fleet(0.0, &[(401, 1)]));
+    let p = prep(&b);
+    let lf = group(&p, Side::Attacker, 204);
+    assert_eq!(lf.damage, 115.0);
+    assert_eq!(lf.shield, 23.0);
+    assert_eq!(lf.hull, 920.0);
+    // Every whole-percent bonus up to +1000% on every base stat stays exact.
+    for pct in 0..=1000 {
+        let b = battle(
+            fleet(pct as f64, &[(202, 1), (204, 1), (207, 1), (214, 1)]),
+            fleet(0.0, &[(401, 1)]),
+        );
+        let p = prep(&b);
+        for g in p.attacker_groups() {
+            let s = ogame_battle_simulator::data::unit(g.unit).unwrap();
+            let exact = |base: f64, div: u64| ((base as u64) * (100 + pct)) / div;
+            assert_eq!(
+                g.damage as u64,
+                exact(s.weapon, 100),
+                "weapon {} +{pct}%",
+                g.unit
+            );
+            assert_eq!(
+                g.shield as u64,
+                exact(s.shield, 100),
+                "shield {} +{pct}%",
+                g.unit
+            );
+            assert_eq!(
+                g.hull as u64,
+                exact(s.structural_integrity, 1000),
+                "hull {} +{pct}%",
+                g.unit
+            );
+        }
+    }
+}
+
+#[test]
+fn missiles_are_ignored_but_unknown_ids_are_not() {
+    let plain = battle(fleet(0.0, &[(204, 5)]), fleet(0.0, &[(401, 3)]));
+    let with_missiles = battle(
+        fleet(0.0, &[(204, 5)]),
+        fleet(0.0, &[(401, 3), (502, 10), (503, 2)]),
+    );
+    let (a, b) = (prep(&plain), prep(&with_missiles));
+    assert_eq!(a.groups(), b.groups());
+    assert_eq!(simulate(&a, 9), simulate(&b, 9));
+    let typo = battle(fleet(0.0, &[(204, 5)]), fleet(0.0, &[(401, 3), (504, 1)]));
+    assert!(Prepared::new(&typo, &Rules::default()).is_err());
+}
+
+#[test]
+fn oversized_counts_are_an_error_not_a_wrap() {
+    let b = battle(
+        fleet(0.0, &[(204, u64::MAX), (204, 1)]),
+        fleet(0.0, &[(401, 1)]),
+    );
+    assert!(Prepared::new(&b, &Rules::default()).is_err());
+    let b = battle(
+        fleet(0.0, &[(204, u64::MAX), (202, 1)]),
+        fleet(0.0, &[(401, 1)]),
+    );
+    assert!(Prepared::new(&b, &Rules::default()).is_err());
+}
+
+#[test]
+fn no_instant_win_when_no_shot_can_reach_the_hull() {
+    // Section 3.8: 10 stock battleships deal 10 × 1000 = 10,000 per round, exactly a stock
+    // large shield dome's shield, so the dome never loses hull. The ratio (10,000 : 1) would
+    // allow instant calculation, but its "weaker side loses everything" is impossible.
+    let b = battle(fleet(0.0, &[(207, 10)]), fleet(0.0, &[(408, 1)]));
+    let p = prep(&b);
+    assert_eq!(p.instant(), None);
+    let o = simulate(&p, 1);
+    assert_eq!((o.winner, o.rounds), (Winner::Draw, 6));
+    // One more battleship breaks through, and the shortcut applies again.
+    let b = battle(fleet(0.0, &[(207, 11)]), fleet(0.0, &[(408, 1)]));
+    assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
+}
+
+#[test]
+fn instant_guard_uses_rapid_fire_overrides() {
+    // 1000 battleships against one light fighter is instant: 50 damage × 6 rounds can't push
+    // a battleship (hull 6000) below 70%. With a rapid fire of 10 against battleships it
+    // could (50 × 10 × 6 = 3000 > 1800), so the shortcut must be declined.
+    let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(204, 1)]));
+    assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
+    let rules = Rules {
+        rapidfire_overrides: vec![(204, 207, 10)],
+        ..Rules::default()
+    };
+    assert_eq!(Prepared::new(&b, &rules).unwrap().instant(), None);
+}
