@@ -127,6 +127,10 @@ pub struct Rules {
     /// Shield and hull after tech are floored to whole points, as per-shot damage always is
     /// (docs/RULES.md section 3.9).
     pub integer_stats: bool,
+    /// A hit the shield absorbs completely lowers it in whole steps of 1% of its maximum,
+    /// rounded down, while the full damage counts as absorbed (docs/RULES.md section 3.4).
+    /// Off: the shield loses exactly the damage.
+    pub shield_step: bool,
     /// Rapid fire only continues while the enemy side has at least one living unit
     /// (docs/RULES.md section 3.6). The first shot of every unit is always fired.
     pub rapidfire_needs_living_target: bool,
@@ -148,6 +152,7 @@ impl Default for Rules {
             explosion: ExplosionCheck::EveryHit,
             explode_below: 0.7,
             integer_stats: true,
+            shield_step: true,
             rapidfire_needs_living_target: true,
             instant_ratio: Some(10_000.0),
             rapidfire_overrides: Vec::new(),

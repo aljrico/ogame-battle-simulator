@@ -24,7 +24,7 @@ use ogame_battle_simulator::{
 const USAGE: &str = "usage: validate <dir> [--runs N] [--seed S] [--seeds K] [--worst K] [--per-battle] [--detail ID]
                 [--bounce max|current] [--explosion every|hull] [--rf-living on|off] [--integer-stats on|off]
                 [--only ID,ID...]
-                [--instant RATIO|off] [--rf SHOOTER:TARGET=N]... [--repair-below N]
+                [--instant RATIO|off] [--rf SHOOTER:TARGET=N]... [--repair-below N] [--shield-step on|off]
 
 Replays every battle JSON in <dir> N times (default 1000) and prints accuracy metrics.
 With --seeds K > 1 the corpus is replayed with seeds S..S+K-1 and the headline numbers are
@@ -235,6 +235,13 @@ fn parse_args() -> Result<Opts, String> {
                             ))
                         }
                     }
+                }
+            }
+            "--shield-step" => {
+                rules.shield_step = match next(&mut args, &a)?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    v => return Err(format!("bad --shield-step {v}")),
                 }
             }
             "--repair-below" => {
@@ -1048,7 +1055,7 @@ fn rules_line(rules: &Rules) -> String {
             .join(",")
     };
     format!(
-        "bounce={} explosion={} rf-living={} integer-stats={} instant={} rf-overrides={} debris={} moon-cap={}",
+        "bounce={} explosion={} shield-step={} rf-living={} integer-stats={} instant={} rf-overrides={} debris={} moon-cap={}",
         match rules.bounce {
             BounceRule::MaxShield => "max",
             BounceRule::CurrentShield => "current",
@@ -1057,6 +1064,7 @@ fn rules_line(rules: &Rules) -> String {
             ExplosionCheck::EveryHit => "every",
             ExplosionCheck::HullDamageOnly => "hull",
         },
+        if rules.shield_step { "on" } else { "off" },
         if rules.rapidfire_needs_living_target {
             "on"
         } else {

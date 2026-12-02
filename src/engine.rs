@@ -678,6 +678,7 @@ fn fire(
     let needs_living = rules.rapidfire_needs_living_target;
     let every_hit = rules.explosion == ExplosionCheck::EveryHit;
     let bounce_current = rules.bounce == BounceRule::CurrentShield;
+    let shield_step = rules.shield_step;
     let mut absorbed = 0.0;
     for (g, &count) in shooters.iter().enumerate() {
         if count == 0 {
@@ -704,6 +705,7 @@ fn fire(
                     n_targets,
                     every_hit,
                     bounce_current,
+                    shield_step,
                     rng,
                     &mut absorbed,
                 );
@@ -728,6 +730,7 @@ fn fire(
                     n_targets,
                     every_hit,
                     bounce_current,
+                    shield_step,
                     rng,
                     &mut absorbed,
                 );
@@ -754,6 +757,7 @@ fn shot(
     n_targets: u64,
     every_hit: bool,
     bounce_current: bool,
+    shield_step: bool,
     rng: &mut Rng,
     absorbed: &mut f64,
 ) -> usize {
@@ -777,6 +781,13 @@ fn shot(
                 *absorbed += shield;
                 unit.shield = 0.0;
                 unit.hull -= dmg - shield;
+            } else if shield_step {
+                // Section 3.4 variant: the shield loses whole 1% steps of its maximum, while
+                // the report credits the full damage as absorbed. dmg × 100 / max is exact
+                // for whole stats, so a hit of exactly k% loses exactly k steps.
+                *absorbed += dmg;
+                let steps = (dmg * 100.0 / tgrp.shield).floor();
+                unit.shield = (shield - steps * tgrp.shield / 100.0).max(0.0);
             } else {
                 *absorbed += dmg;
                 unit.shield = shield - dmg;

@@ -195,6 +195,29 @@ fn explosion_check_variants_differ_on_absorbed_hits() {
 }
 
 #[test]
+fn shield_step_variant_loses_whole_percent_steps() {
+    // Section 3.4: a heavy laser at +210% has shield 310, so 1% is 3.1. 100 small cargos
+    // (damage 5) hit it once each in round 1. Exact depletion: 62 hits drain the shield
+    // (310 absorbed) and the other 38 reach the hull. Stepped: each hit takes one 3.1 step
+    // but counts 5 as absorbed; the 100th hit meets 3.1 of shield, so 498.1 is absorbed.
+    let b = Battle {
+        attackers: vec![fleet(0.0, &[(202, 100)])],
+        defenders: vec![fleet(210.0, &[(403, 1)])],
+    };
+    for (step, absorbed) in [(false, 310.0), (true, 498.1)] {
+        let rules = Rules {
+            shield_step: step,
+            ..Rules::default()
+        };
+        let p = Prepared::new(&b, &rules).unwrap();
+        let o = simulate(&p, 1);
+        let got = o.round_stats[0].defender.absorbed;
+        assert!((got - absorbed).abs() < 1e-6, "step {step}: {got}");
+        assert_eq!(o.round_stats[0].attacker.strength, 500.0);
+    }
+}
+
+#[test]
 fn instant_calculation_for_overwhelming_strength() {
     // Section 3.8: 1000 battleships against one probe is decided without rounds.
     let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(210, 1)]));
