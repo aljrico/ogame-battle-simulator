@@ -3,7 +3,8 @@
 //! - `single/<name>`: one battle on one thread, scratch buffers reused (the Monte Carlo inner
 //!   loop). Criterion's time is the time per simulation.
 //! - `parallel/<name>`: a batch of runs through `mc::run` (Rayon on every core). Criterion
-//!   reports throughput in elements/s, which is simulations per second.
+//!   reports throughput in elements/s, which is simulations per second. `parallel/huge/100`
+//!   is a short batch of 100 runs, where per-task setup shows.
 //! - `prepare/huge`: building the per-battle tables, paid once per battle.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
@@ -39,11 +40,17 @@ fn parallel(c: &mut Criterion) {
     let mut g = c.benchmark_group("parallel");
     g.warm_up_time(Duration::from_secs(1));
     g.sample_size(10);
-    for (name, runs) in [("small", 20_000u64), ("mid", 2_000), ("huge", 1_000)] {
+    // `huge/100` is a short batch: too few runs per thread to hide per-task setup.
+    for (name, label, runs) in [
+        ("small", "small", 20_000u64),
+        ("mid", "mid", 2_000),
+        ("huge", "huge", 1_000),
+        ("huge", "huge/100", 100),
+    ] {
         let prep = Prepared::new(&scenarios::by_name(name).unwrap(), &Rules::default()).unwrap();
         g.measurement_time(Duration::from_secs(if name == "huge" { 12 } else { 5 }));
         g.throughput(Throughput::Elements(runs));
-        g.bench_function(BenchmarkId::from_parameter(name), |b| {
+        g.bench_function(BenchmarkId::from_parameter(label), |b| {
             b.iter(|| black_box(mc::run(&prep, runs, 7)))
         });
     }

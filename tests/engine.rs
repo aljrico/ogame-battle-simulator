@@ -370,3 +370,34 @@ fn instant_guard_uses_rapid_fire_overrides() {
     };
     assert_eq!(Prepared::new(&b, &rules).unwrap().instant(), None);
 }
+
+#[test]
+fn reused_and_traced_simulators_agree_with_fresh_ones() {
+    // Scratch reuse (and skipping the last round's compaction) must not leak state between
+    // runs, and tracing must not change the RNG stream.
+    let b = battle(
+        fleet(100.0, &[(204, 300), (206, 40), (207, 10)]),
+        fleet(100.0, &[(401, 200), (402, 100), (404, 20), (210, 50)]),
+    );
+    let p = prep(&b);
+    let mut reused = Simulator::new();
+    let mut traced = Simulator::traced();
+    for seed in 0..50 {
+        let fresh = simulate(&p, seed);
+        assert_eq!(reused.run(&p, &mut Rng::new(seed)), fresh);
+        let t = traced.run(&p, &mut Rng::new(seed));
+        let n = p.groups().len();
+        assert_eq!(t.round_killed.len(), t.round_stats.len() * n);
+        let total: Vec<u64> = (0..n)
+            .map(|g| t.round_killed.iter().skip(g).step_by(n).sum())
+            .collect();
+        assert_eq!(total, fresh.killed);
+        assert_eq!(
+            Outcome {
+                round_killed: Vec::new(),
+                ..t
+            },
+            fresh
+        );
+    }
+}

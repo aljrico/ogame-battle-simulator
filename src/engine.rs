@@ -515,12 +515,13 @@ impl Simulator {
                             .extend(start.iter().zip(&side.alive_by_group).map(|(s, a)| s - a));
                     }
                 }
-                self.att.compact(att_groups);
-                self.def.compact(def_groups);
                 round_stats.push(stats);
-                if self.att.alive == 0 || self.def.alive == 0 {
+                // The result only needs the live counters, so the last round skips compaction.
+                if self.att.alive == 0 || self.def.alive == 0 || rounds >= rules.max_rounds {
                     break;
                 }
+                self.att.compact(att_groups);
+                self.def.compact(def_groups);
             }
             for (i, k) in killed.iter_mut().enumerate() {
                 *k = if i < prep.n_attacker {
