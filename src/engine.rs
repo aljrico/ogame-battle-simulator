@@ -88,6 +88,9 @@ pub struct Prepared {
     /// Per shooter group: whether any rapid-fire entry in its row is nonzero.
     chains_att: Vec<bool>,
     chains_def: Vec<bool>,
+    /// Shield after `k` lost 1% steps, `[group × SHIELD_STEPS + k]`, side-local groups.
+    shield_at_att: Vec<f64>,
+    shield_at_def: Vec<f64>,
     instant: Option<Winner>,
     rules: Rules,
 }
@@ -186,6 +189,7 @@ impl Prepared {
         let chains_att = chains(&rf_att, def.len());
         let chains_def = chains(&rf_def, att.len());
         let instant = instant_winner(att, def, rules);
+        let (shield_at_att, shield_at_def) = (shield_table(att), shield_table(def));
         Ok(Prepared {
             groups,
             n_attacker,
@@ -193,6 +197,8 @@ impl Prepared {
             rf_def,
             chains_att,
             chains_def,
+            shield_at_att,
+            shield_at_def,
             instant,
             rules: rules.clone(),
         })
@@ -286,6 +292,19 @@ fn rf_table(shooters: &[Group], targets: &[Group], rules: &Rules) -> Vec<u64> {
                 0
             });
         }
+    }
+    t
+}
+
+/// Section 3.4: a shield that has lost `k` of its 100 steps holds max × (100 − k) / 100,
+/// computed directly so it is the correctly rounded value (whole whenever that is whole),
+/// and exactly the maximum at `k = 0`.
+fn shield_table(groups: &[Group]) -> Vec<f64> {
+    let mut t = Vec::with_capacity(groups.len() * SHIELD_STEPS);
+    for g in groups {
+        t.push(g.shield);
+        t.extend((1..=100).map(|k| g.shield * (100 - k) as f64 / 100.0));
+        t.resize(t.len() + SHIELD_STEPS - 101, 0.0);
     }
     t
 }
@@ -446,41 +465,79 @@ impl Outcome {
     }
 }
 
+/// Entries per group in a shield table: 0 to 100 lost steps, padded to a power of two so
+/// the index is a shift, not a multiply, on the path to every hit's shield.
+const SHIELD_STEPS: usize = 128;
+
+/// One unit in combat: 16 bytes, so a side of 100,000 units is 1.6 MB. Parallel Monte Carlo
+/// on big battles is memory-bound: the 24-byte unit this replaced (with an `f64` shield and
+/// a separate group) cost about 18% more cycles on the corpus at 12 threads (docs/PERF.md,
+/// stage 4). The group and the shield steps share one index so that the shield is a single
+/// load: split into two fields, the extra arithmetic cost 2–4% on one thread.
 #[derive(Debug, Clone, Copy)]
 struct Unit {
     hull: f64,
-    shield: f64,
-    group: u32,
+    /// `group × SHIELD_STEPS + steps`. Under shield steps (section 3.4), `steps` is the 1%
+    /// steps of the shield lost this round, 0 to 100, and the shield is `shield_at[slot]`:
+    /// exact, not a running difference. Without shield steps `steps` stays 0 and the shield
+    /// is in `SideState::shields` instead.
+    slot: u32,
+}
+
+impl Unit {
+    #[inline(always)]
+    fn group(self) -> usize {
+        self.slot as usize / SHIELD_STEPS
+    }
+    #[inline(always)]
+    fn steps(self) -> u32 {
+        self.slot % SHIELD_STEPS as u32
+    }
 }
 
 #[derive(Debug, Default, Clone)]
 struct SideState {
     units: Vec<Unit>,
+    /// Without shield steps only: each unit's current shield, parallel to `units`.
+    shields: Vec<f64>,
     alive_by_group: Vec<u64>,
     alive: usize,
 }
 
 impl SideState {
-    fn reset(&mut self, groups: &[Group]) {
+    fn reset<const STEP: bool>(&mut self, groups: &[Group]) {
         self.units.clear();
+        self.shields.clear();
         self.alive_by_group.clear();
         // One allocation of the final size. Growing by doubling costs a fresh, page-faulting
         // buffer per step in every new simulator, and Rayon builds close to one per run.
         // `Prepared::new` checked that the total fits a `usize`.
-        self.units
-            .reserve_exact(groups.iter().map(|g| g.count as usize).sum());
+        let total = groups.iter().map(|g| g.count as usize).sum();
+        self.units.reserve_exact(total);
         for (i, g) in groups.iter().enumerate() {
             self.units.extend(std::iter::repeat_n(
                 Unit {
                     hull: g.hull,
-                    shield: g.shield,
-                    group: i as u32,
+                    slot: (i * SHIELD_STEPS) as u32,
                 },
                 g.count as usize,
             ));
             self.alive_by_group.push(g.count);
         }
         self.alive = self.units.len();
+        if !STEP {
+            self.shields.reserve_exact(total);
+            self.refill_shields(groups);
+        }
+    }
+
+    /// Without shield steps: every living unit's shield back to full, group by group.
+    fn refill_shields(&mut self, groups: &[Group]) {
+        self.shields.clear();
+        for (g, &n) in groups.iter().zip(&self.alive_by_group) {
+            self.shields
+                .extend(std::iter::repeat_n(g.shield, n as usize));
+        }
     }
 
     /// End of round: drop destroyed units (section 3.7) and regenerate shields for the next
@@ -489,15 +546,15 @@ impl SideState {
     /// the order), so each group's units are the next `start[g]` entries. The loop is
     /// branch-free: every unit is written and the cursor only advances for living ones,
     /// which avoids a mispredicted branch per unit when deaths are random.
-    fn compact(&mut self, groups: &[Group], start: &[u64]) {
+    fn compact<const STEP: bool>(&mut self, groups: &[Group], start: &[u64]) {
         let mut src = 0;
         let mut dst = 0;
-        for ((g, &n), &alive) in groups.iter().zip(start).zip(&self.alive_by_group) {
+        for (&n, &alive) in start.iter().zip(&self.alive_by_group) {
             let n = n as usize;
             if alive > 0 {
                 for i in src..src + n {
                     let mut u = self.units[i];
-                    u.shield = g.shield;
+                    u.slot -= u.steps();
                     let keep = u.hull > 0.0;
                     // dst <= i, so this never overwrites a unit not yet read.
                     self.units[dst] = u;
@@ -508,6 +565,9 @@ impl SideState {
         }
         self.units.truncate(dst);
         debug_assert_eq!(dst, self.alive);
+        if !STEP {
+            self.refill_shields(groups);
+        }
     }
 }
 
@@ -537,8 +597,6 @@ impl Simulator {
 
     /// Simulate one battle. The outcome depends only on `prep` and the RNG state.
     pub fn run(&mut self, prep: &Prepared, rng: &mut Rng) -> Outcome {
-        let att_groups = prep.attacker_groups();
-        let def_groups = prep.defender_groups();
         let rules = &prep.rules;
         let mut killed = vec![0u64; prep.groups.len()];
         let mut round_stats = Vec::new();
@@ -568,73 +626,10 @@ impl Simulator {
                 }
             }
             (w, 1, true)
+        } else if rules.shield_step {
+            self.fight::<true>(prep, rng, &mut killed, &mut round_stats, &mut round_killed)
         } else {
-            self.att.reset(att_groups);
-            self.def.reset(def_groups);
-            let mut rounds = 0u8;
-            while rounds < rules.max_rounds {
-                rounds += 1;
-                let mut stats = RoundStats::default();
-                // Both sides fire at the state at the start of the round (section 3.3): a
-                // unit destroyed in this round still fires, because it stays in the shooter
-                // counts and only leaves at compaction.
-                self.att_shooters.clone_from(&self.att.alive_by_group);
-                self.def_shooters.clone_from(&self.def.alive_by_group);
-                fire(
-                    &self.att_shooters,
-                    att_groups,
-                    &prep.rf_att,
-                    &prep.chains_att,
-                    &mut self.def,
-                    def_groups,
-                    rules,
-                    rng,
-                    &mut stats.attacker,
-                    &mut stats.defender.absorbed,
-                );
-                fire(
-                    &self.def_shooters,
-                    def_groups,
-                    &prep.rf_def,
-                    &prep.chains_def,
-                    &mut self.att,
-                    att_groups,
-                    rules,
-                    rng,
-                    &mut stats.defender,
-                    &mut stats.attacker.absorbed,
-                );
-                if self.trace {
-                    for (side, start) in [
-                        (&self.att, &self.att_shooters),
-                        (&self.def, &self.def_shooters),
-                    ] {
-                        round_killed
-                            .extend(start.iter().zip(&side.alive_by_group).map(|(s, a)| s - a));
-                    }
-                }
-                round_stats.push(stats);
-                // The result only needs the live counters, so the last round skips compaction.
-                if self.att.alive == 0 || self.def.alive == 0 || rounds >= rules.max_rounds {
-                    break;
-                }
-                self.att.compact(att_groups, &self.att_shooters);
-                self.def.compact(def_groups, &self.def_shooters);
-            }
-            for (i, k) in killed.iter_mut().enumerate() {
-                *k = if i < prep.n_attacker {
-                    att_groups[i].count - self.att.alive_by_group[i]
-                } else {
-                    let j = i - prep.n_attacker;
-                    def_groups[j].count - self.def.alive_by_group[j]
-                };
-            }
-            let w = match (self.att.alive > 0, self.def.alive > 0) {
-                (true, false) => Winner::Attacker,
-                (false, true) => Winner::Defender,
-                _ => Winner::Draw,
-            };
-            (w, rounds, false)
+            self.fight::<false>(prep, rng, &mut killed, &mut round_stats, &mut round_killed)
         };
 
         let repaired = repairs(prep, &killed, rng);
@@ -647,6 +642,88 @@ impl Simulator {
             round_stats,
             round_killed,
         }
+    }
+
+    /// The rounds of a battle that isn't decided without them. `STEP` is
+    /// `Rules::shield_step`, made a constant so each variant gets its own hot loop.
+    fn fight<const STEP: bool>(
+        &mut self,
+        prep: &Prepared,
+        rng: &mut Rng,
+        killed: &mut [u64],
+        round_stats: &mut Vec<RoundStats>,
+        round_killed: &mut Vec<u64>,
+    ) -> (Winner, u8, bool) {
+        let att_groups = prep.attacker_groups();
+        let def_groups = prep.defender_groups();
+        let rules = &prep.rules;
+        self.att.reset::<STEP>(att_groups);
+        self.def.reset::<STEP>(def_groups);
+        let mut rounds = 0u8;
+        while rounds < rules.max_rounds {
+            rounds += 1;
+            let mut stats = RoundStats::default();
+            // Both sides fire at the state at the start of the round (section 3.3): a
+            // unit destroyed in this round still fires, because it stays in the shooter
+            // counts and only leaves at compaction.
+            self.att_shooters.clone_from(&self.att.alive_by_group);
+            self.def_shooters.clone_from(&self.def.alive_by_group);
+            fire::<STEP>(
+                &self.att_shooters,
+                att_groups,
+                &prep.rf_att,
+                &prep.chains_att,
+                &mut self.def,
+                def_groups,
+                &prep.shield_at_def,
+                rules,
+                rng,
+                &mut stats.attacker,
+                &mut stats.defender.absorbed,
+            );
+            fire::<STEP>(
+                &self.def_shooters,
+                def_groups,
+                &prep.rf_def,
+                &prep.chains_def,
+                &mut self.att,
+                att_groups,
+                &prep.shield_at_att,
+                rules,
+                rng,
+                &mut stats.defender,
+                &mut stats.attacker.absorbed,
+            );
+            if self.trace {
+                for (side, start) in [
+                    (&self.att, &self.att_shooters),
+                    (&self.def, &self.def_shooters),
+                ] {
+                    round_killed.extend(start.iter().zip(&side.alive_by_group).map(|(s, a)| s - a));
+                }
+            }
+            round_stats.push(stats);
+            // The result only needs the live counters, so the last round skips compaction.
+            if self.att.alive == 0 || self.def.alive == 0 || rounds >= rules.max_rounds {
+                break;
+            }
+            self.att.compact::<STEP>(att_groups, &self.att_shooters);
+            self.def.compact::<STEP>(def_groups, &self.def_shooters);
+        }
+        for (i, k) in killed.iter_mut().enumerate() {
+            *k = if i < prep.n_attacker {
+                att_groups[i].count - self.att.alive_by_group[i]
+            } else {
+                let j = i - prep.n_attacker;
+                def_groups[j].count - self.def.alive_by_group[j]
+            };
+        }
+        let w = match (self.att.alive > 0, self.def.alive > 0) {
+            (true, false) => Winner::Attacker,
+            (false, true) => Winner::Defender,
+            _ => Winner::Draw,
+        };
+        (w, rounds, false)
     }
 }
 
@@ -682,13 +759,14 @@ pub fn rebuilt(lost: u64, u: &Universe, rng: &mut Rng) -> u64 {
 /// One side fires its round (sections 3.3 to 3.6).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn fire(
+fn fire<const STEP: bool>(
     shooters: &[u64],
     shooter_groups: &[Group],
     rf: &[u64],
     chains: &[bool],
     targets: &mut SideState,
     target_groups: &[Group],
+    shield_at: &[f64],
     rules: &Rules,
     rng: &mut Rng,
     stats: &mut RoundSide,
@@ -699,7 +777,6 @@ fn fire(
     let needs_living = rules.rapidfire_needs_living_target;
     let every_hit = rules.explosion == ExplosionCheck::EveryHit;
     let bounce_current = rules.bounce == BounceRule::CurrentShield;
-    let shield_step = rules.shield_step;
     let mut absorbed = 0.0;
     for (g, &count) in shooters.iter().enumerate() {
         if count == 0 {
@@ -719,14 +796,14 @@ fn fire(
                 remaining -= 1;
                 stats.hits += 1;
                 stats.strength += dmg;
-                shot(
+                shot::<STEP>(
                     dmg,
                     targets,
                     target_groups,
+                    shield_at,
                     n_targets,
                     every_hit,
                     bounce_current,
-                    shield_step,
                     rng,
                     &mut absorbed,
                 );
@@ -744,14 +821,14 @@ fn fire(
             loop {
                 stats.hits += 1;
                 stats.strength += dmg;
-                let tg = shot(
+                let tg = shot::<STEP>(
                     dmg,
                     targets,
                     target_groups,
+                    shield_at,
                     n_targets,
                     every_hit,
                     bounce_current,
-                    shield_step,
                     rng,
                     &mut absorbed,
                 );
@@ -771,23 +848,27 @@ fn fire(
 /// One shot at a uniformly random unit (sections 3.4 and 3.5). Returns the target's group.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn shot(
+fn shot<const STEP: bool>(
     dmg: f64,
     targets: &mut SideState,
     target_groups: &[Group],
+    shield_at: &[f64],
     n_targets: u64,
     every_hit: bool,
     bounce_current: bool,
-    shield_step: bool,
     rng: &mut Rng,
     absorbed: &mut f64,
 ) -> usize {
     let t = rng.below(n_targets) as usize;
     let unit = &mut targets.units[t];
-    let tg = unit.group as usize;
+    let tg = unit.group();
     if unit.hull > 0.0 && dmg > 0.0 {
         let tgrp = &target_groups[tg];
-        let shield = unit.shield;
+        let shield = if STEP {
+            shield_at[unit.slot as usize]
+        } else {
+            targets.shields[t]
+        };
         let bounce_below = if bounce_current {
             shield * 0.01
         } else {
@@ -800,18 +881,25 @@ fn shot(
             let hull_hit = dmg > shield;
             if hull_hit {
                 *absorbed += shield;
-                unit.shield = 0.0;
+                if STEP {
+                    unit.slot += 100 - unit.steps();
+                } else {
+                    targets.shields[t] = 0.0;
+                }
                 unit.hull -= dmg - shield;
-            } else if shield_step {
-                // Section 3.4 variant: the shield loses whole 1% steps of its maximum, while
-                // the report credits the full damage as absorbed. dmg × 100 / max is exact
-                // for whole stats, so a hit of exactly k% loses exactly k steps.
+            } else if STEP {
+                // Section 3.4: the shield loses whole 1% steps of its maximum, while the
+                // report credits the full damage as absorbed. dmg × 100 / max is exact for
+                // whole stats, so a hit of exactly k% loses exactly k steps. Here max > 0,
+                // because a hit on a zero shield always reaches the hull.
                 *absorbed += dmg;
-                let steps = (dmg * 100.0 / tgrp.shield).floor();
-                unit.shield = (shield - steps * tgrp.shield / 100.0).max(0.0);
+                // `as u32` floors this non-negative quotient (and saturates).
+                let lost = (dmg * 100.0 / tgrp.shield) as u32;
+                let steps = unit.steps();
+                unit.slot += lost.min(100 - steps);
             } else {
                 *absorbed += dmg;
-                unit.shield = shield - dmg;
+                targets.shields[t] = shield - dmg;
             }
             let dead = if unit.hull <= 0.0 {
                 true
