@@ -2,7 +2,7 @@
 
 A fast, correctness-first combat simulator for [OGame](https://ogame.org), written in Rust.
 
-- **Correct, and it shows the proof:** the rules are written down with sources in [`docs/RULES.md`](docs/RULES.md), and the engine is validated against a public corpus of real (anonymized) battle reports. What we don't model yet is listed, not hidden.
+- **Correct, and it shows the proof:** the rules are written down with sources in [`docs/RULES.md`](docs/RULES.md), and the engine is validated against a corpus of real, anonymized battle reports. The corpus is private for now (it isn't in the repo, and CI can't replay it), so the accuracy numbers in [`docs/PERF.md`](docs/PERF.md) are ours to reproduce, not yours yet. CI does pin every outcome of the built-in scenarios, so an engine change can't alter results unnoticed. What we don't model yet is listed, not hidden.
 - **Fast:** a parallel Monte Carlo that gives you outcome distributions, not a single guess.
 - **Everywhere:** a Rust library, a CLI, and WASM for the browser at **ogamesim.aljrico.com** (coming).
 - **Beyond who wins:** losses, debris, moon chance, loot, and whether the attack pays after fuel.
@@ -34,7 +34,7 @@ A battle file needs `attackers` and `defenders`, each a list of fleets:
 }
 ```
 
-`techPct` is the resolved bonus a combat report shows. It is added to 100%: 210 means ×3.1. Unit ids are those in [`data/units.toml`](data/units.toml).
+`techPct` is the resolved bonus a combat report shows. It is added to 100%: 210 means ×3.1. If you give it, give all three keys; leave it out for 0%. Unit ids are those in [`data/units.toml`](data/units.toml). Fleets are read strictly: an unknown field, a missing `units` (use `{}` for an empty side) or a partial `techPct` is an error, not a guess.
 
 The library builds for WASM without Rayon (`--no-default-features`). Every simulation takes an explicit seed, and Monte Carlo run *i* always uses the same random stream, whatever the thread count.
 
