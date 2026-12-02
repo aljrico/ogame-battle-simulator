@@ -1,0 +1,12 @@
+[package]
+name = "ogame-battle-simulator"
+version = "0.0.1"
+edition = "2021"
+description = "Fast, correctness-first OGame combat simulator, validated against real battle reports"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/aljrico/ogame-battle-simulator"
+readme = "README.md"
+keywords = ["ogame", "simulator", "combat", "monte-carlo", "wasm"]
+categories = ["games", "simulation", "wasm"]
+
+[dependencies]
