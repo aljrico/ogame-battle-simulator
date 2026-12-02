@@ -474,19 +474,30 @@ impl SideState {
     }
 
     /// End of round: drop destroyed units (section 3.7) and regenerate shields for the next
-    /// round (section 3.2).
-    fn compact(&mut self, groups: &[Group]) {
-        let mut j = 0;
-        for i in 0..self.units.len() {
-            let mut u = self.units[i];
-            if u.hull > 0.0 {
-                u.shield = groups[u.group as usize].shield;
-                self.units[j] = u;
-                j += 1;
+    /// round (section 3.2). `start` holds the living count per group at the start of the
+    /// round: `units` is laid out group by group (`reset` builds it that way and this keeps
+    /// the order), so each group's units are the next `start[g]` entries. The loop is
+    /// branch-free: every unit is written and the cursor only advances for living ones,
+    /// which avoids a mispredicted branch per unit when deaths are random.
+    fn compact(&mut self, groups: &[Group], start: &[u64]) {
+        let mut src = 0;
+        let mut dst = 0;
+        for ((g, &n), &alive) in groups.iter().zip(start).zip(&self.alive_by_group) {
+            let n = n as usize;
+            if alive > 0 {
+                for i in src..src + n {
+                    let mut u = self.units[i];
+                    u.shield = g.shield;
+                    let keep = u.hull > 0.0;
+                    // dst <= i, so this never overwrites a unit not yet read.
+                    self.units[dst] = u;
+                    dst += keep as usize;
+                }
             }
+            src += n;
         }
-        self.units.truncate(j);
-        debug_assert_eq!(j, self.alive);
+        self.units.truncate(dst);
+        debug_assert_eq!(dst, self.alive);
     }
 }
 
@@ -597,8 +608,8 @@ impl Simulator {
                 if self.att.alive == 0 || self.def.alive == 0 || rounds >= rules.max_rounds {
                     break;
                 }
-                self.att.compact(att_groups);
-                self.def.compact(def_groups);
+                self.att.compact(att_groups, &self.att_shooters);
+                self.def.compact(def_groups, &self.def_shooters);
             }
             for (i, k) in killed.iter_mut().enumerate() {
                 *k = if i < prep.n_attacker {
