@@ -76,14 +76,40 @@ pub fn huge() -> Battle {
     }
 }
 
+/// A fodder-heavy battle shaped like the fights that dominate corpus simulation time: a
+/// large fleet against an even larger swarm of solar satellites and crawlers behind rocket
+/// launchers and lasers, 5 rounds. Most shots kill fodder outright, so under 2% of shots roll
+/// for an explosion (13% in `huge`), about a third roll for rapid fire and a fifth land on
+/// units already destroyed. Its 413,000 units are twice `huge`'s, so it shows the memory
+/// effects that `huge` hides when every core runs at once.
+pub fn fodder() -> Battle {
+    Battle {
+        attackers: vec![Fleet::new(
+            tech(),
+            &[
+                (206, 5_000),
+                (207, 20_000),
+                (213, 3_000),
+                (214, 20),
+                (215, 25_000),
+            ],
+        )],
+        defenders: vec![Fleet::new(
+            tech(),
+            &[(212, 150_000), (217, 120_000), (401, 60_000), (402, 30_000)],
+        )],
+    }
+}
+
 /// All scenarios by name.
 pub fn by_name(name: &str) -> Option<Battle> {
     match name {
         "small" => Some(small()),
         "mid" => Some(mid()),
         "huge" => Some(huge()),
+        "fodder" => Some(fodder()),
         _ => None,
     }
 }
 
-pub const NAMES: [&str; 3] = ["small", "mid", "huge"];
+pub const NAMES: [&str; 4] = ["small", "mid", "huge", "fodder"];

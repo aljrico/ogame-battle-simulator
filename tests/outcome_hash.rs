@@ -60,6 +60,32 @@ fn probes() -> Battle {
     }
 }
 
+/// Uneven tech on two attacking fleets (ACS) and the defender, so shield steps rarely equal
+/// the damage, and shield-step leftovers are fractional.
+fn mixed() -> Battle {
+    Battle {
+        attackers: vec![
+            Fleet::new(
+                Tech::new(210.0, 190.0, 230.0),
+                &[(204, 3000), (205, 800), (206, 400), (207, 150), (202, 200)],
+            ),
+            Fleet::new(Tech::new(130.0, 170.0, 120.0), &[(204, 1500), (211, 60)]),
+        ],
+        defenders: vec![Fleet::new(
+            Tech::new(170.0, 240.0, 150.0),
+            &[
+                (401, 2500),
+                (402, 1500),
+                (403, 300),
+                (404, 40),
+                (405, 120),
+                (407, 1),
+                (212, 400),
+            ],
+        )],
+    }
+}
+
 /// Decided by instant calculation under the default rules.
 fn instant() -> Battle {
     Battle {
@@ -115,10 +141,18 @@ const EXPECTED: &[(&str, &str, u64)] = &[
     ("huge", "no-steps", 0x2e3f97c2fd236286),
     ("huge", "float-steps", 0x3f2cd940ffac31a0),
     ("huge", "float-classic", 0x0e57042c44741801),
+    ("fodder", "default", 0x2b102aa9888ffe2b),
+    ("fodder", "no-steps", 0x2b102aa9888ffe2b),
+    ("fodder", "float-steps", 0x2b102aa9888ffe2b),
+    ("fodder", "float-classic", 0xe9a081459f510507),
     ("probes", "default", 0xd5e9423768854343),
     ("probes", "no-steps", 0xd5e9423768854343),
     ("probes", "float-steps", 0x89d38ad1b25f0f19),
     ("probes", "float-classic", 0x89d38ad1b25f0f19),
+    ("mixed", "default", 0xf3b1570e3f70e554),
+    ("mixed", "no-steps", 0xd12a3d6648e6911b),
+    ("mixed", "float-steps", 0xfba0c177a81ae38a),
+    ("mixed", "float-classic", 0x33344a4804055423),
     ("instant", "default", 0x47ec45f602ef52e4),
     ("instant", "no-steps", 0x47ec45f602ef52e4),
     ("instant", "float-steps", 0x47ec45f602ef52e4),
@@ -133,12 +167,14 @@ fn outcomes_are_pinned() {
             let runs = match n {
                 "small" => 200,
                 "mid" => 10,
-                _ => 2,
+                "huge" => 2,
+                _ => 1,
             };
             (n, scenarios::by_name(n).unwrap(), runs)
         })
         .collect();
     battles.push(("probes", probes(), 50));
+    battles.push(("mixed", mixed(), 20));
     battles.push(("instant", instant(), 5));
     assert!(Prepared::new(&instant(), &Rules::default())
         .unwrap()

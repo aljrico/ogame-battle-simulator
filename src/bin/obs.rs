@@ -15,7 +15,7 @@ use ogame_battle_simulator::mc::{self, Dist, Summary};
 use ogame_battle_simulator::{scenarios, Prepared, Rules, Side, VERSION};
 
 const USAGE: &str = "usage: obs <battle.json> [--runs N] [--seed S] [--serial]
-       obs --scenario small|mid|huge [--runs N] [--seed S] [--serial]
+       obs --scenario small|mid|huge|fodder [--runs N] [--seed S] [--serial]
 
 Simulates the battle N times (default 1000) from seed S (default 1) and prints the
 distribution of winners, rounds, losses, debris and moon chance. --serial runs on one

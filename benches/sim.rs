@@ -4,7 +4,9 @@
 //!   loop). Criterion's time is the time per simulation.
 //! - `parallel/<name>`: a batch of runs through `mc::run` (Rayon on every core). Criterion
 //!   reports throughput in elements/s, which is simulations per second. `parallel/huge/100`
-//!   is a short batch of 100 runs, where per-task setup shows.
+//!   is a short batch of 100 runs, where per-task setup shows. `parallel/fodder` is the one
+//!   whose unit arrays outgrow the caches when every core runs at once: compare its time per
+//!   simulation with `single/fodder` to see parallel efficiency.
 //! - `prepare/huge`: building the per-battle tables, paid once per battle.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
@@ -16,7 +18,7 @@ fn single(c: &mut Criterion) {
     g.warm_up_time(Duration::from_secs(1));
     for name in scenarios::NAMES {
         let prep = Prepared::new(&scenarios::by_name(name).unwrap(), &Rules::default()).unwrap();
-        if name == "huge" {
+        if name == "huge" || name == "fodder" {
             g.sample_size(20);
             g.measurement_time(Duration::from_secs(8));
         } else {
@@ -46,9 +48,13 @@ fn parallel(c: &mut Criterion) {
         ("mid", "mid", 2_000),
         ("huge", "huge", 1_000),
         ("huge", "huge/100", 100),
+        ("fodder", "fodder", 240),
     ] {
         let prep = Prepared::new(&scenarios::by_name(name).unwrap(), &Rules::default()).unwrap();
-        g.measurement_time(Duration::from_secs(if name == "huge" { 12 } else { 5 }));
+        g.measurement_time(Duration::from_secs(match name {
+            "huge" | "fodder" => 12,
+            _ => 5,
+        }));
         g.throughput(Throughput::Elements(runs));
         g.bench_function(BenchmarkId::from_parameter(label), |b| {
             b.iter(|| black_box(mc::run(&prep, runs, 7)))
