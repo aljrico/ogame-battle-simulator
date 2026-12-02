@@ -12,7 +12,7 @@ cargo run --release --bin validate -- fixtures/battles --runs 1000 --detail <id-
 cargo run --release --bin validate -- fixtures/battles --runs 1000 --seeds 5   # adds mean ± sd across seeds 1..5
 ```
 
-The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored). Each battle runs 1000 times with seed `mix(seed, hash(id))`, so the output is identical from run to run. Open rules can be switched from the command line (`--bounce`, `--explosion`, `--rf-living`, `--integer-stats`, `--instant`, `--rf S:T=N`) to compare variants, and `--only` restricts the corpus. `--seeds K` replays the corpus with K consecutive seeds and prints the headline as mean ± sd: the sd is Monte Carlo noise only (the 14 fights stay 14 independent reports). `validate` exits 1 if no battle is selected or any selected battle fails to evaluate.
+The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored). Each battle runs 1000 times with seed `mix(seed, hash(id))`, so the output is identical from run to run. Open rules can be switched from the command line (`--bounce`, `--explosion`, `--shield-step`, `--rf-living`, `--integer-stats`, `--instant`, `--rf S:T=N`, `--repair-below N`) to compare variants, and `--only` restricts the corpus. `--seeds K` replays the corpus with K consecutive seeds and prints the headline as mean ± sd: the sd is Monte Carlo noise only (the 14 fights stay 14 independent reports). `validate` exits 1 if no battle is selected or any selected battle fails to evaluate.
 
 **Strata.** They are set from the input alone, so a rule switch can't move a battle between them:
 
@@ -34,15 +34,15 @@ The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored)
 | pct | mean mid-rank percentile of the real losses. 0.5 means unbiased; below 0.5, the simulation kills too much |
 | loss-err | value-weighted loss error: Σ\|sim mean − real\|·unit cost / Σ real·unit cost |
 | rnd-err | mean relative error \|sim mean − real\| / max(real, 1) of every per-round number (strength, hits, absorbed per side), using the runs that reached that round |
-| rnd-p | mean two-sided p of those per-round numbers |
+| rnd-p | mean two-sided p of those per-round numbers. Since stage 3, a real round no run reached counts as 6 numbers with p 0, as in the score |
 | score | per battle, the mean of: P(real winner), P(real rounds), mean loss p, and mean per-round p (a real round that no run reached scores 0). Then averaged over battles |
-| rk-n, rk-p, rk-cov | (stage 2, multi-seed table and the per-round losses table) units lost per round, side and type against the runs that reached that round: count, mean two-sided p, share in the 5–95% band. It catches a type dying in the wrong round, which the total-loss columns can't see. Not part of the score |
+| rk-n, rk-p, rk-cov | (stage 2, multi-seed table and the per-round losses table) units lost per round, side and type against the runs that reached that round: count, mean two-sided p, share in the 5–95% band. It catches a type dying in the wrong round, which the total-loss columns can't see. Since stage 3, real losses in a round no run reached count as misses (p 0, out of band). Not part of the score |
 
 **Synthetic round logs** (stage 2). Instant-calculation reports carry a placeholder round log. `validate` recognises one from the report alone (exactly 1 round, one side lost everything and the other nothing, the survivor's strength a nonzero multiple of 10⁴; all 16 in the corpus, no real fight) and never compares it, whatever `--instant` says. Every other real round is compared with the runs that simulated it; if none did, instant-calculated runs included, it scores 0 and is counted under "real rounds never reached".
 
 The per-round table splits the per-round numbers by round. Each cell gives the mean relative error | the value-weighted error | the share in the 5–95% band | the mean p. The relative error is dominated by end-of-battle rounds with a handful of survivors, where small numbers make it huge; the weighted error and the band are the better reads there. Round 1 is the sharpest mechanical test, because every run starts it from the same state as reality.
 
-**Post-battle checks.** The fixtures carry no debris, so moon chance is the debris proxy. Defense rebuild is compared with the real counts. Lost resources per side are compared with the report's `lost` field. Loot can't be predicted without the target's resources, so the only check is that loot never comes without an attacker win.
+**Post-battle checks.** The fixtures carry no debris, so moon chance is the debris proxy. Defense rebuild is compared with the real counts, weighted by unit cost (stage 3; before, by unit count), and, separately, the rebuild rule alone is applied to each type's real losses. Lost resources per side are compared with the report's `lost` field. Loot can't be predicted without the target's resources, so the only check is that loot never comes without an attacker win.
 
 ## How speed is measured
 
@@ -288,3 +288,115 @@ Post-battle checks are unchanged: moon 16/16; rebuild n=53, error 7.7%, 94.3% in
 ### Next ideas
 
 Unchanged from stage 1, except that items 2 (per-round kill comparison) and 3 (multi-seed `validate`) are done, and the Rayon item now reads: **bound simulator creation without losing balance.** Try `map_init` with `with_min_len(runs / (threads × 8))`, or thread-local scratch, measured on a quiet machine. The short-batch build count (about one simulator per run) is real, but at load 12–29 its cost is below the noise.
+
+---
+
+## Stage 3 — Gemini 4 Neon review
+
+**Commits:** `982ff9f` (instant guard, exact debris, input validation), `5d35001` (validate: misses, rebuild checks), `c61e472` (shield steps), `1f93ca8` (branch-free compaction), plus this log. Measured 2026-12-02 on the same machine, again shared (load average 8–23; iOS simulators running).
+
+An external review made 12 suggestions. It couldn't run code, so each claim was checked against the code and reproduced before anything was accepted. Two of its examples didn't reproduce as written (#2, and #3's "instant win against a stronger defender"), but the bugs behind them were real. Its speed estimates were mostly far too optimistic.
+
+**New speed method.** Criterion medians swung ±10–40% under this load, so small differences were settled with `/usr/bin/time -l`'s per-process **cycles elapsed** on `obs --serial` (small 20,000 runs, mid 400, huge 60; 5 interleaved trials). It counts only this process's cycles, so time-slicing doesn't move it: min and median agree within 0.5%. It includes `obs`'s summary work, so it understates gains in the inner loop slightly.
+
+### Verdicts
+
+| # | Suggestion | Verdict | Evidence |
+|---|---|---|---|
+| 1 | Instant calculation still awards impossible wins | **Accepted** | Reproduced both counterexamples: 10 battleships plus a heavy fighter against a stock large shield dome (150 a round reaches the hull, 900 in 6 rounds, never below 70%), and 10 deathstars plus 1000 colony ships against 100 domes (colony ships bounce, 60 deathstar shots for 100 domes). Both were instant attacker wins; both are draws. Now every weak type must be destroyable in 6 rounds (hull damage past the shield reaches explosion range or zero), and the shooter count only includes units that don't bounce off it. I used the explosion-range threshold, not the reviewer's stricter `≥ hull`: the guard only excludes impossible wins, and 11 battleships against a dome can win. Corpus output unchanged (all 16 lopsided battles still instant) |
+| 2 | Debris and moon chance lose a point to float rounding | **Accepted** (rounding); DiDF **deferred** | The reviewer's example (700 probes and 75 small cargos at 70%) actually rounds back to 7%. The bug class is real, though: a search over real unit costs found 268 cases, for example 235 light fighters and a battleship: exactly 700,000 at 70%, summed as 699,999.9999999999, so 6% instead of 7%. Costs are now summed first and a whole-percent share applied as sum × pct / 100, snapped to the whole percent (0.57 × 100 is 56.99999999999999). Tested for every share from 1% to 100%. The idea that rebuilt defenses leave no debris has no source and nothing in the corpus can test it, since this universe has no defense debris |
+| 3 | Invalid inputs panic or invert rules | **Accepted** | Reproduced: armour −100% with float stats starts units alive at hull 0. That trips a debug assert, and in release a target index goes out of bounds in round 2. `repair_pct` 120 overflows in debug and rebuilds everything in release. `instant_ratio` 0 didn't invert anything here, because the other guards blocked it, but it's meaningless. `Prepared::new` now returns `Error::InvalidInput` for non-finite tech or tech below −100%, armour that leaves no hull, an instant ratio below 1, `explode_below` outside 0–1, and repair percentages above 100. `Fleet::unit_count` saturates, and `validate --instant` rejects values below 1. No cost in the hot loop |
+| 4 | Headline rnd-p and rk-* drop unreached rounds | **Accepted** | Reproduced: with `--instant 1`, 4 real fight rounds are never reached, and rnd-p was computed without them (0.483). It now counts them as misses, like the score: 0.433. Real losses in those rounds count as misses in rk-n, rk-p and rk-cov. The multi-seed table reports unreached rounds per seed. Default numbers unchanged (no unreached rounds) |
+| 5 | The rebuild error isn't value-weighted; combat noise hides the rebuild rule | **Accepted** | It was weighted by unit count. Now it's weighted by unit cost: 7.7% → 6.8% (6.6% with shield steps). Added the rebuild rule applied to each type's *real* losses, plus `--repair-below N`. First use: for under 10 losses, the per-unit rule puts 14/14 types in band (p 0.80). The whole-percent rule puts 9/14 in band (p 0.64): it can't rebuild 0 of 2, which the corpus shows twice. RULES §4 now calls this corpus-consistent. The 3 types rebuilt above 80% are the suspected Engineer account |
+| 6 | Shields lose whole 1% steps | **Accepted, on by default** | See below. It was the most valuable item: it explains the stage 1 absorbed gap |
+| 7 | Split the target RNG stream and batch-load 16 targets | **Rejected** | Implemented and measured, cycles vs stage 3 compaction. Split stream alone: huge +6.8%, mid +3.4%, small +5.6%. Split plus 16-wide batch loads: huge −3.4%, mid +0.9%, small +26%. With batching only above 8,192 targets: huge −2.6%, mid +2.1%, small +5.8%. 32- and 64-wide were worse (huge −0.4% and +2.3%). The reviewer expected −25–35% on huge. It also changes every seed's outcome. A 2.4 MB unit array is in L2 on this machine, and the stage 1 f32 trial already showed that footprint isn't the limit |
+| 8 | Integer SoA engine with alive bits | **Deferred** | A second full execution path. Its premise (cache residency) is what #7 and the stage 1 f32 trial both failed to show. Not worth building until a profile with hardware counters says misses dominate |
+| 9 | Branch-free, group-ordered compaction | **Accepted** | Outcomes identical (corpus, 5 seeds; `obs` on every scenario). Cycles: mid −13.7%, huge −5.0%, small −2.0%. Criterion, best of 3: mid 487 → 433 µs, huge 5.17 → 4.89 ms |
+| 10 | Thread-local simulator instead of `map_init` | **Rejected** | Implemented. The premise is wrong: page reclaims for huge are the same either way (5,300–6,200 for huge/100 and huge/1000), because malloc reuses freed buffers, so there were no "460 MB of page faults". Total cycles: huge/100 −1.6%, huge/1000 −1.5%, mid −0.8%, small −5.6%. Wall time was unchanged in every case (0.09 s, 0.84 s, 0.11 s, 0.02 s). Not worth pinning a multi-MB simulator to every worker thread for the life of the process |
+| 11 | Hoist per-group invariants | (1)+(2) **rejected**, (3) **rejected**, (4) **not tried** | (1) dynamic rapid-fire check from start-of-round counts and (2) strength once per group: outcomes identical, but cycles were +1.2% on huge, +0.6% on mid and +1.8% on small. (3) skipping zero-damage shots changes the RNG stream for under 1% of shots. (4) is const-generic specialisation of branches that are already perfectly predicted (per-battle constants) |
+| 12 | Fewer per-run allocations; debris once in `Summary` | **Rejected** | Pre-sizing the round vectors: −0.3% to +0.2% cycles, which is noise. The `Summary` change is off the benchmarked path. The streaming summary API is a feature, not a fix |
+
+### Shield steps (#6)
+
+When a hit doesn't break the shield, the shield now loses floor(dmg × 100 / max) steps of 1% of its maximum, while the report counts the full damage as absorbed (RULES §3.4; `Rules::shield_step`, `validate --shield-step on|off`). Round 1 is the sharpest test, because every run starts it from the report's own state.
+
+- **Before:** the simulated absorbed sat low in almost every large battle: by 0.2% where thousands of hits average out, and by up to 3% in others.
+- **After:** the residuals center on zero. In four battles they went from −0.20%, −0.21%, −0.20% and −0.48% to −0.04%, −0.00%, +0.08% and +0.04%.
+- **Band:** five battle sides moved into the simulated 5–95% band and none moved out.
+- **The RULES §3.9 mystery:** the defender whose shields absorbed more than their maximum went from −3.1% to +0.8%. A step leaks up to 1% of the maximum per hit, so no per-planet bonus is needed.
+
+The reviewer's warning was the right one to check: if the excess had also appeared on one-shot kills, a shield bonus would be the better story. Instead it appears across accounts, and exactly where small guns hit big shields.
+
+| fight stratum, 5 seeds × 1000 | off (stage 2 rules) | on |
+|---|---|---|
+| round-1 absorbed: in band, mean p, weighted error | 64.3%, 0.477, 0.3% | 82.1%, 0.571, 0.1% |
+| rnd-p | 0.521±0.001 | 0.527±0.001 |
+| rnd-err | 16.5±0.3% | 17.0±0.3% |
+| loss-p, cov90 | 0.928±0.001, 98.1±0.0% | 0.927±0.002, 97.7±0.5% |
+| rk-p, rk-cov | 0.679, 90.6% | 0.679, 90.7% |
+| score | 0.837±0.001 | 0.838±0.000 |
+
+The total-loss columns move by one loss entry, which flips in and out of the band from seed to seed. rnd-err is dominated by small-number end rounds (round 3 absorbed). Under steps, the explosion and bounce A/Bs keep the stage 2 conclusions. Explosion hull-only: loss-p 0.919, cov90 95.2%, rnd-p 0.539, score 0.843, still the stage 2 pattern, with the gain coming from the draw. Bounce on current shield: rnd-p 0.528, P(rnd) 86.8%, score 0.835 vs 0.838, still indistinguishable. Cost: cycles +3.8% on small, +1.0% on mid, +0.7% on huge (a divide on every hit the shield absorbs).
+
+### Accuracy
+
+`validate fixtures/battles --runs 1000 --seeds 5`, default rules (now with shield steps). Seed 1:
+
+```
+stratum     n   winner   P(win)   rnd-in   P(rnd)   loss-n   loss-p    cov90      pct loss-err  rnd-err    rnd-p    score
+all        99    99.0%    99.0%   100.0%    98.3%      120    0.936    97.5%    0.499     0.2%    17.0%    0.527    0.977
+fight      14    92.9%    92.9%   100.0%    88.3%      104    0.926    97.1%    0.499     0.2%    17.0%    0.527    0.839
+```
+
+| stratum (5 seeds) | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| all (99), stage 2 | 99.0% | 99.0% | 98.3% | 0.938±0.001 | 98.3% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.977 | 0.679 | 90.6% |
+| all (99), stage 3 | 99.0% | 99.0% | 98.4% | 0.936±0.001 | 98.0±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.977 | 0.679 | 90.7% |
+| fight (14), stage 2 | 92.9% | 92.9% | 88.3±0.2% | 0.928±0.001 | 98.1% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.837±0.001 | 0.679±0.002 | 90.6±0.4% |
+| fight (14), stage 3 | 92.9% | 92.9% | 88.4±0.2% | 0.927±0.002 | 97.7±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.838±0.000 | 0.679±0.002 | 90.7±0.4% |
+
+Per round, fight stratum, seed 1 (relative error | weighted error | in band | mean p):
+
+```
+round   n            strength                         hits                             absorbed
+1      28    3.4% | 0.3% | 85.7% | 0.615    1.3% | 0.1% | 100.0% | 0.751    2.5% | 0.1% | 82.1% | 0.571
+2      24   33.6% | 0.5% | 83.3% | 0.481    5.8% | 0.4% |  91.7% | 0.490   21.3% | 0.3% | 91.7% | 0.620
+all    78   14.6% | 0.4% | 76.9% | 0.495    6.9% | 0.3% |  85.9% | 0.551   29.5% | 0.3% | 80.8% | 0.533
+```
+
+Post-battle: moon 16/16. Rebuild: n=53, cost-weighted error 6.6% (7.7% count-weighted in stage 2), 94.3% in band. Given the real losses, under 10 lost: 14/14 in band, p 0.80; 10 or more lost: 92.3% in band, p 0.55, 3 above 80%. Lost resources: n=25, error 9.4%, 92.0% in band. Loot without a win: 0. The worst battles are the same as in stage 2, led by the draw (0.501, missing per-ship bonuses).
+
+### Speed
+
+`cargo bench`, stage 2 (`dba4177`) against stage 3 (`1f93ca8`), interleaved A/B over 3 rounds at load 8–16. Best criterion median of 3, worst in brackets. Simulations per second are for the best run.
+
+| Benchmark | Stage 2 | Stage 3 | Change |
+|---|---|---|---|
+| single/small | 5.50 µs [5.59] · 182k sims/s | 5.60 µs [5.70] · 179k sims/s | +1.8% (shield steps) |
+| single/mid | 505 µs [508] · 1,982 sims/s | 438 µs [439] · 2,284 sims/s | **−13%** |
+| single/huge (100k vs 100k) | 5.17 ms [5.22] · 193 sims/s | 4.96 ms [4.99] · 201 sims/s | **−4%** |
+| parallel/small (20,000 runs) | 0.78 µs · 1.28M sims/s [1.24M] | 0.80 µs · 1.26M sims/s [1.18M] | not resolvable |
+| parallel/mid (2,000) | 64 µs · 15.5k sims/s [15.4k] | 56 µs · 17.7k sims/s [11.5k] | −13% best-to-best |
+| parallel/huge (1,000) | 0.87 ms · 1,154 sims/s [1,120] | 0.86 ms · 1,168 sims/s [789] | not resolvable |
+| parallel/huge/100 | 0.90 ms · 1,107 sims/s [1,033] | 0.88 ms · 1,140 sims/s [1,012] | not resolvable |
+| prepare/huge | 899 ns [907] | 895 ns [945] | same (input checks cost nothing measurable) |
+
+Cycles per process (`obs --serial`, min of 5): small 4.45 → 4.53 ×10⁸ (+1.7%), mid 7.87 → 6.85 ×10⁸ (−12.9%), huge 1.215 → 1.162 ×10⁹ (−4.4%). That is compaction (−2.0%, −13.7%, −5.0%) offset by shield steps (+3.8%, +1.0%, +0.7%). The single-thread criterion rows agree. The worst parallel stage 3 numbers come from one round when load spiked. Its best numbers follow the single-thread change.
+
+### Tried and rejected
+
+| Change | Result | Why rejected |
+|---|---|---|
+| Split target RNG stream (#7) | cycles huge +6.8%, mid +3.4%, small +5.6% | Slower: a second generator in the loop costs more than the dependency it breaks |
+| Split stream + 16/32/64-wide batched target loads (#7) | best (16-wide): huge −3.4%, mid +0.9%, small +26%; above 8,192 targets only: huge −2.6%, mid +2.1%, small +5.8% | A few percent on huge, losses elsewhere, and every seed's outcome changes |
+| Thread-local simulators (#10) | cycles −0.8% to −5.6%, wall time unchanged, same page reclaims on huge | No real gain; pins memory per worker thread |
+| Dynamic rapid-fire check per round + per-group strength (#11) | cycles +0.6% to +1.8%, outcomes identical | Slower |
+| Pre-sized per-run vectors (#12) | −0.3% to +0.2% cycles | Noise |
+| Instant guard requiring ≥ full hull (#1, reviewer's conservative option) | not adopted | Would decline 11 battleships against a dome, which can win; the guard should only exclude impossible wins |
+
+### Next ideas
+
+- **Profile with hardware counters** (Instruments' CPU Counters: L1/L2 misses and branch mispredictions per shot) before any more memory-layout work. #7's batched loads bought only 3% on huge, so the cost is more likely mispredictions (dead-target, explosion and rapid-fire branches) than misses.
+- **Shield steps.** Settle whether reports floor the absorbed total per round, per hit or not at all. That decides whether fractional leftovers matter. Stage 1's probe-fleet evidence for integer shields predates this rule, and should be re-checked with `--integer-stats off --shield-step on`.
+- **Rebuild cutoff.** The per-unit rule fits fewer than 10 losses; the cutoff of 10 itself needs reports with 5–15 losses of one type.
+- The stage 1 and 2 accuracy ideas still stand, led by per-unit effective stats in the fixtures.
