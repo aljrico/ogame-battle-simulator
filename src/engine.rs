@@ -82,6 +82,9 @@ pub struct Prepared {
     /// indices. `0` means no rapid fire.
     rf_att: Vec<u64>,
     rf_def: Vec<u64>,
+    /// Per shooter group: whether any rapid-fire entry in its row is nonzero.
+    chains_att: Vec<bool>,
+    chains_def: Vec<bool>,
     instant: Option<Winner>,
     rules: Rules,
 }
@@ -158,12 +161,21 @@ impl Prepared {
         let (att, def) = groups.split_at(n_attacker);
         let rf_att = rf_table(att, def, rules);
         let rf_def = rf_table(def, att, rules);
+        let chains = |rf: &[u64], nt: usize| -> Vec<bool> {
+            rf.chunks(nt.max(1))
+                .map(|row| row.iter().any(|&t| t > 0))
+                .collect()
+        };
+        let chains_att = chains(&rf_att, def.len());
+        let chains_def = chains(&rf_def, att.len());
         let instant = instant_winner(att, def, rules);
         Ok(Prepared {
             groups,
             n_attacker,
             rf_att,
             rf_def,
+            chains_att,
+            chains_def,
             instant,
             rules: rules.clone(),
         })
@@ -488,6 +500,7 @@ impl Simulator {
                     &self.att_shooters,
                     att_groups,
                     &prep.rf_att,
+                    &prep.chains_att,
                     &mut self.def,
                     def_groups,
                     rules,
@@ -499,6 +512,7 @@ impl Simulator {
                     &self.def_shooters,
                     def_groups,
                     &prep.rf_def,
+                    &prep.chains_def,
                     &mut self.att,
                     att_groups,
                     rules,
@@ -581,6 +595,7 @@ fn fire(
     shooters: &[u64],
     shooter_groups: &[Group],
     rf: &[u64],
+    chains: &[bool],
     targets: &mut SideState,
     target_groups: &[Group],
     rules: &Rules,
@@ -601,6 +616,30 @@ fn fire(
         let dmg = shooter_groups[g].damage;
         let row = &rf[g * nt..(g + 1) * nt];
         let mut remaining = count;
+        if !chains[g] {
+            // No rapid fire against any target type: one shot per unit (same RNG draws).
+            while remaining > 0 {
+                if needs_living && targets.alive == 0 {
+                    stats.hits += remaining;
+                    stats.strength += remaining as f64 * dmg;
+                    break;
+                }
+                remaining -= 1;
+                stats.hits += 1;
+                stats.strength += dmg;
+                shot(
+                    dmg,
+                    targets,
+                    target_groups,
+                    n_targets,
+                    every_hit,
+                    bounce_current,
+                    rng,
+                    &mut absorbed,
+                );
+            }
+            continue;
+        }
         while remaining > 0 {
             if needs_living && targets.alive == 0 {
                 // Every unit fires its first shot even at a wiped-out side; nothing chains.
@@ -612,45 +651,16 @@ fn fire(
             loop {
                 stats.hits += 1;
                 stats.strength += dmg;
-                let t = rng.below(n_targets) as usize;
-                let unit = &mut targets.units[t];
-                let tg = unit.group as usize;
-                if unit.hull > 0.0 && dmg > 0.0 {
-                    let tgrp = &target_groups[tg];
-                    let shield = unit.shield;
-                    let bounce_below = if bounce_current {
-                        shield * 0.01
-                    } else {
-                        tgrp.bounce_below
-                    };
-                    if dmg < bounce_below {
-                        // Section 3.4: the shot bounces; the shield takes it without loss.
-                        absorbed += dmg;
-                    } else {
-                        let hull_hit = dmg > shield;
-                        if hull_hit {
-                            absorbed += shield;
-                            unit.shield = 0.0;
-                            unit.hull -= dmg - shield;
-                        } else {
-                            absorbed += dmg;
-                            unit.shield = shield - dmg;
-                        }
-                        let dead = if unit.hull <= 0.0 {
-                            true
-                        } else if (every_hit || hull_hit) && unit.hull < tgrp.explode_below_hull {
-                            // Section 3.5: explodes with probability 1 - hull / starting hull.
-                            rng.next_f64() < 1.0 - unit.hull * tgrp.inv_hull
-                        } else {
-                            false
-                        };
-                        if dead {
-                            unit.hull = 0.0;
-                            targets.alive -= 1;
-                            targets.alive_by_group[tg] -= 1;
-                        }
-                    }
-                }
+                let tg = shot(
+                    dmg,
+                    targets,
+                    target_groups,
+                    n_targets,
+                    every_hit,
+                    bounce_current,
+                    rng,
+                    &mut absorbed,
+                );
                 if needs_living && targets.alive == 0 {
                     break;
                 }
@@ -662,6 +672,61 @@ fn fire(
         }
     }
     *target_absorbed += absorbed;
+}
+
+/// One shot at a uniformly random unit (sections 3.4 and 3.5). Returns the target's group.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn shot(
+    dmg: f64,
+    targets: &mut SideState,
+    target_groups: &[Group],
+    n_targets: u64,
+    every_hit: bool,
+    bounce_current: bool,
+    rng: &mut Rng,
+    absorbed: &mut f64,
+) -> usize {
+    let t = rng.below(n_targets) as usize;
+    let unit = &mut targets.units[t];
+    let tg = unit.group as usize;
+    if unit.hull > 0.0 && dmg > 0.0 {
+        let tgrp = &target_groups[tg];
+        let shield = unit.shield;
+        let bounce_below = if bounce_current {
+            shield * 0.01
+        } else {
+            tgrp.bounce_below
+        };
+        if dmg < bounce_below {
+            // Section 3.4: the shot bounces; the shield takes it without loss.
+            *absorbed += dmg;
+        } else {
+            let hull_hit = dmg > shield;
+            if hull_hit {
+                *absorbed += shield;
+                unit.shield = 0.0;
+                unit.hull -= dmg - shield;
+            } else {
+                *absorbed += dmg;
+                unit.shield = shield - dmg;
+            }
+            let dead = if unit.hull <= 0.0 {
+                true
+            } else if (every_hit || hull_hit) && unit.hull < tgrp.explode_below_hull {
+                // Section 3.5: explodes with probability 1 - hull / starting hull.
+                rng.next_f64() < 1.0 - unit.hull * tgrp.inv_hull
+            } else {
+                false
+            };
+            if dead {
+                unit.hull = 0.0;
+                targets.alive -= 1;
+                targets.alive_by_group[tg] -= 1;
+            }
+        }
+    }
+    tg
 }
 
 /// Simulate one battle with a fresh simulator. For many runs, reuse a [`Simulator`].
