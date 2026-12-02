@@ -464,6 +464,11 @@ impl SideState {
     fn reset(&mut self, groups: &[Group]) {
         self.units.clear();
         self.alive_by_group.clear();
+        // One allocation of the final size. Growing by doubling costs a fresh, page-faulting
+        // buffer per step in every new simulator, and Rayon builds close to one per run.
+        // `Prepared::new` checked that the total fits a `usize`.
+        self.units
+            .reserve_exact(groups.iter().map(|g| g.count as usize).sum());
         for (i, g) in groups.iter().enumerate() {
             self.units.extend(std::iter::repeat_n(
                 Unit {
