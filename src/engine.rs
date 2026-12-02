@@ -319,6 +319,9 @@ pub struct Outcome {
     /// Destroyed defenses rebuilt after the battle, per group (section 4).
     pub repaired: Vec<u64>,
     pub round_stats: Vec<RoundStats>,
+    /// Units destroyed per round and group: `round_killed[r * groups + g]`. Empty unless the
+    /// simulator was built with [`Simulator::traced`].
+    pub round_killed: Vec<u64>,
 }
 
 impl Outcome {
@@ -419,11 +422,21 @@ pub struct Simulator {
     def: SideState,
     att_shooters: Vec<u64>,
     def_shooters: Vec<u64>,
+    trace: bool,
 }
 
 impl Simulator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A simulator that also records the units destroyed per round and group
+    /// ([`Outcome::round_killed`]). Same RNG stream and results as [`Simulator::new`].
+    pub fn traced() -> Self {
+        Simulator {
+            trace: true,
+            ..Self::default()
+        }
     }
 
     /// Simulate one battle. The outcome depends only on `prep` and the RNG state.
@@ -433,6 +446,7 @@ impl Simulator {
         let rules = &prep.rules;
         let mut killed = vec![0u64; prep.groups.len()];
         let mut round_stats = Vec::new();
+        let mut round_killed = Vec::new();
 
         let n_att = prep.total_units(Side::Attacker);
         let n_def = prep.total_units(Side::Defender);
@@ -492,6 +506,15 @@ impl Simulator {
                     &mut stats.defender,
                     &mut stats.attacker.absorbed,
                 );
+                if self.trace {
+                    for (side, start) in [
+                        (&self.att, &self.att_shooters),
+                        (&self.def, &self.def_shooters),
+                    ] {
+                        round_killed
+                            .extend(start.iter().zip(&side.alive_by_group).map(|(s, a)| s - a));
+                    }
+                }
                 self.att.compact(att_groups);
                 self.def.compact(def_groups);
                 round_stats.push(stats);
@@ -523,6 +546,7 @@ impl Simulator {
             killed,
             repaired,
             round_stats,
+            round_killed,
         }
     }
 }

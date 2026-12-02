@@ -20,13 +20,15 @@ use ogame_battle_simulator::{
     BounceRule, ExplosionCheck, Outcome, Prepared, Rules, Side, Universe, Winner, VERSION,
 };
 
-const USAGE: &str = "usage: validate <dir> [--runs N] [--seed S] [--worst K] [--per-battle] [--detail ID]
+const USAGE: &str = "usage: validate <dir> [--runs N] [--seed S] [--seeds K] [--worst K] [--per-battle] [--detail ID]
                 [--bounce max|current] [--explosion every|hull] [--rf-living on|off] [--integer-stats on|off]
                 [--only ID,ID...]
                 [--instant RATIO|off] [--rf SHOOTER:TARGET=N]...
 
 Replays every battle JSON in <dir> N times (default 1000) and prints accuracy metrics.
-The rule switches override the defaults to compare variants of open rules.";
+With --seeds K > 1 the corpus is replayed with seeds S..S+K-1 and the headline numbers are
+printed as mean ± sd across seeds. The rule switches override the defaults to compare
+variants of open rules. Exits 1 if no battle is selected or any selected battle fails.";
 
 /// Battles where one side's weapon strength is this many times the other's are reported
 /// in their own stratum, whatever the instant-calculation switch says.
@@ -92,6 +94,9 @@ struct RoundCmp {
 struct BattleResult {
     id: String,
     stratum: Stratum,
+    /// The report's round log is an instant-calculation placeholder (see `synthetic_log`), so
+    /// its per-round numbers are not compared, whatever rule variant is being tested.
+    synthetic_log: bool,
     real_winner: Winner,
     p_winner: f64,
     modal_ok: bool,
@@ -102,6 +107,11 @@ struct BattleResult {
     losses: Vec<Cmp>,
     lost_value: Vec<Cmp>,
     round_cmps: Vec<RoundCmp>,
+    /// Units killed per round, side and type (`stat` unused), against the runs that reached
+    /// that round.
+    round_kills: Vec<RoundCmp>,
+    /// Per real round: the share of runs that reached it.
+    reach: Vec<(usize, f64)>,
     /// Rounds in the real log the simulation never reached in any run.
     rounds_unreached: usize,
     moon: Option<(f64, f64)>,
@@ -143,6 +153,7 @@ struct Opts {
     only: Vec<String>,
     runs: u64,
     seed: u64,
+    seeds: u64,
     worst: usize,
     per_battle: bool,
     rules: Rules,
@@ -153,6 +164,7 @@ fn parse_args() -> Result<Opts, String> {
     let mut dir = None;
     let mut runs = 1000;
     let mut seed = 1;
+    let mut seeds = 1;
     let mut worst = 10;
     let mut per_battle = false;
     let mut detail = None;
@@ -165,6 +177,7 @@ fn parse_args() -> Result<Opts, String> {
         match a.as_str() {
             "--runs" => runs = next(&mut args, &a)?.parse().map_err(|_| "bad --runs")?,
             "--seed" => seed = next(&mut args, &a)?.parse().map_err(|_| "bad --seed")?,
+            "--seeds" => seeds = next(&mut args, &a)?.parse().map_err(|_| "bad --seeds")?,
             "--worst" => worst = next(&mut args, &a)?.parse().map_err(|_| "bad --worst")?,
             "--per-battle" => per_battle = true,
             "--detail" => detail = Some(next(&mut args, &a)?),
@@ -232,6 +245,7 @@ fn parse_args() -> Result<Opts, String> {
         only,
         runs: runs.max(1),
         seed,
+        seeds: seeds.max(1),
         worst,
         per_battle,
         rules,
@@ -267,7 +281,35 @@ fn side_unit_counts(prep: &Prepared, side: Side) -> BTreeMap<u16, (u64, f64)> {
     m
 }
 
-fn evaluate(id: String, bj: &BattleJson, opts: &Opts) -> Result<BattleResult, String> {
+/// Whether a report's round log is the placeholder instant calculation writes (docs/RULES.md
+/// section 3.8), judged from the report alone so that no rule switch can change it: exactly
+/// one round, one side lost every unit and the other none, and the surviving side's strength
+/// is a nonzero multiple of 10⁴. All 16 such logs in the corpus fit, and no real fight does.
+fn synthetic_log(bj: &BattleJson, prep: &Prepared, real_killed: &[BTreeMap<u16, u64>; 2]) -> bool {
+    let Some([r]) = bj.round_log.as_deref() else {
+        return false;
+    };
+    let killed = |si: usize| real_killed[si].values().sum::<u64>();
+    let (na, nd) = (
+        prep.total_units(Side::Attacker),
+        prep.total_units(Side::Defender),
+    );
+    let survivor_strength = if killed(0) == na && killed(1) == 0 {
+        r.d[0]
+    } else if killed(1) == nd && killed(0) == 0 {
+        r.a[0]
+    } else {
+        return false;
+    };
+    survivor_strength > 0.0 && survivor_strength % 1e4 == 0.0
+}
+
+fn evaluate(
+    id: String,
+    bj: &BattleJson,
+    opts: &Opts,
+    base_seed: u64,
+) -> Result<BattleResult, String> {
     let battle = bj.battle().map_err(|e| e.to_string())?;
     let prep = Prepared::new(&battle, &opts.rules).map_err(|e| e.to_string())?;
     let (sa, sd) = (prep.strength(Side::Attacker), prep.strength(Side::Defender));
@@ -279,8 +321,8 @@ fn evaluate(id: String, bj: &BattleJson, opts: &Opts) -> Result<BattleResult, St
     } else {
         Stratum::Fight
     };
-    let seed = mix64(opts.seed ^ fnv(&id));
-    let outcomes = mc::run(&prep, opts.runs, seed);
+    let seed = mix64(base_seed ^ fnv(&id));
+    let outcomes = mc::run_traced(&prep, opts.runs, seed);
     let summary = Summary::new(&prep, &outcomes);
 
     let real_winner = bj.real_winner().ok_or("no winner")?;
@@ -301,10 +343,12 @@ fn evaluate(id: String, bj: &BattleJson, opts: &Opts) -> Result<BattleResult, St
         return Err("rounds without a round log".into());
     }
 
-    if opts
-        .detail
-        .as_ref()
-        .is_some_and(|d| id.starts_with(d.as_str()))
+    let synthetic = synthetic_log(bj, &prep, &real_killed);
+    if base_seed == opts.seed
+        && opts
+            .detail
+            .as_ref()
+            .is_some_and(|d| id.starts_with(d.as_str()))
     {
         print_detail(&id, bj, &prep, &outcomes, &real_killed);
     }
@@ -345,18 +389,56 @@ fn evaluate(id: String, bj: &BattleJson, opts: &Opts) -> Result<BattleResult, St
     }
 
     let mut round_cmps = Vec::new();
+    let mut round_kills = Vec::new();
+    let mut reach = Vec::new();
     let mut rounds_unreached = 0;
-    if let Some(log) = &bj.round_log {
+    let n_groups = prep.groups().len();
+    let log = bj.round_log.as_deref().filter(|_| !synthetic);
+    if let Some(log) = log {
         for (ri, r) in log.iter().enumerate() {
+            // A real round is compared with the runs that simulated it. If none did (they
+            // ended sooner, or instant calculation skipped the fight) it scores 0.
             let reached: Vec<&Outcome> = outcomes
                 .iter()
                 .filter(|o| !o.instant && o.round_stats.len() > ri)
                 .collect();
+            reach.push((ri + 1, reached.len() as f64 / outcomes.len() as f64));
             if reached.is_empty() {
-                if !outcomes.iter().all(|o| o.instant) {
-                    rounds_unreached += 1;
-                }
+                rounds_unreached += 1;
                 continue;
+            }
+            for (si, (side, real)) in [(Side::Attacker, &r.killed_a), (Side::Defender, &r.killed_d)]
+                .into_iter()
+                .enumerate()
+            {
+                let real = unit_map(real).map_err(|e| e.to_string())?;
+                for (unit, (_, cost)) in side_unit_counts(&prep, side) {
+                    let sim: Vec<f64> = reached
+                        .iter()
+                        .map(|o| {
+                            let row = &o.round_killed[ri * n_groups..(ri + 1) * n_groups];
+                            prep.groups()
+                                .iter()
+                                .zip(row)
+                                .filter(|(g, _)| g.side == side && g.unit == unit)
+                                .map(|(_, &k)| k as f64)
+                                .sum()
+                        })
+                        .collect();
+                    let real = real
+                        .iter()
+                        .filter(|(u, _)| *u == unit)
+                        .map(|&(_, n)| n as f64)
+                        .sum::<f64>();
+                    let dist = Dist::new(sim);
+                    if real > 0.0 || dist.max() > 0.0 {
+                        round_kills.push(RoundCmp {
+                            round: ri + 1,
+                            stat: si,
+                            cmp: Cmp::new(&dist, real, cost),
+                        });
+                    }
+                }
             }
             for (side, real) in [(Side::Attacker, &r.a), (Side::Defender, &r.d)] {
                 for (stat, &real_value) in real.iter().enumerate() {
@@ -442,6 +524,7 @@ fn evaluate(id: String, bj: &BattleJson, opts: &Opts) -> Result<BattleResult, St
     Ok(BattleResult {
         id,
         stratum,
+        synthetic_log: synthetic,
         real_winner,
         p_winner,
         modal_ok: summary.modal_winner() == real_winner,
@@ -452,6 +535,8 @@ fn evaluate(id: String, bj: &BattleJson, opts: &Opts) -> Result<BattleResult, St
         losses,
         lost_value,
         round_cmps,
+        round_kills,
+        reach,
         rounds_unreached,
         moon,
         repaired,
@@ -549,60 +634,186 @@ fn weighted_err(cmps: &[&Cmp]) -> f64 {
     }
 }
 
+const STRATA: [(&str, Option<Stratum>); 4] = [
+    ("all", None),
+    ("empty", Some(Stratum::Empty)),
+    ("lopsided", Some(Stratum::Lopsided)),
+    ("fight", Some(Stratum::Fight)),
+];
+
+/// Headline columns: name, and whether the value prints as a percentage.
+const COLUMNS: [(&str, bool); 15] = [
+    ("winner", true),
+    ("P(win)", true),
+    ("rnd-in", true),
+    ("P(rnd)", true),
+    ("loss-n", false),
+    ("loss-p", false),
+    ("cov90", true),
+    ("pct", false),
+    ("loss-err", true),
+    ("rnd-err", true),
+    ("rnd-p", false),
+    ("score", false),
+    ("rk-n", false),
+    ("rk-p", false),
+    ("rk-cov", true),
+];
+
+/// The headline numbers of one stratum, in [`COLUMNS`] order.
+fn headline(rs: &[&BattleResult]) -> [f64; 15] {
+    let losses: Vec<&Cmp> = rs.iter().flat_map(|r| &r.losses).collect();
+    let rounds: Vec<&RoundCmp> = rs.iter().flat_map(|r| &r.round_cmps).collect();
+    let kills: Vec<&Cmp> = rs
+        .iter()
+        .flat_map(|r| &r.round_kills)
+        .map(|c| &c.cmp)
+        .collect();
+    [
+        mean(rs.iter().map(|r| r.modal_ok as u8 as f64)),
+        mean(rs.iter().map(|r| r.p_winner)),
+        mean(rs.iter().map(|r| {
+            (r.real_rounds >= r.rounds_min && r.real_rounds <= r.rounds_max) as u8 as f64
+        })),
+        mean(rs.iter().map(|r| r.p_rounds)),
+        losses.len() as f64,
+        mean(losses.iter().map(|c| c.p)),
+        mean(losses.iter().map(|c| c.in_band as u8 as f64)),
+        mean(losses.iter().map(|c| c.pct)),
+        weighted_err(&losses),
+        mean(rounds.iter().map(|c| c.cmp.rel_err())),
+        mean(rounds.iter().map(|c| c.cmp.p)),
+        mean(rs.iter().map(|r| r.score)),
+        kills.len() as f64,
+        mean(kills.iter().map(|c| c.p)),
+        mean(kills.iter().map(|c| c.in_band as u8 as f64)),
+    ]
+}
+
+fn in_stratum(results: &[BattleResult], st: Option<Stratum>) -> Vec<&BattleResult> {
+    results
+        .iter()
+        .filter(|r| st.is_none_or(|s| r.stratum == s))
+        .collect()
+}
+
 fn print_headline(results: &[BattleResult]) {
-    println!(
-        "{:<9} {:>3} {:>7} {:>7} {:>8} {:>8} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7}",
-        "stratum",
-        "n",
-        "winner",
-        "P(win)",
-        "rnd-in",
-        "P(rnd)",
-        "loss-n",
-        "loss-p",
-        "cov90",
-        "pct",
-        "loss-err",
-        "rnd-err",
-        "rnd-p",
-        "score"
-    );
-    let strata: [(&str, Option<Stratum>); 4] = [
-        ("all", None),
-        ("empty", Some(Stratum::Empty)),
-        ("lopsided", Some(Stratum::Lopsided)),
-        ("fight", Some(Stratum::Fight)),
-    ];
-    for (name, st) in strata {
-        let rs: Vec<&BattleResult> = results
-            .iter()
-            .filter(|r| st.is_none_or(|s| r.stratum == s))
-            .collect();
+    let cols = &COLUMNS[..12];
+    print!("{:<9} {:>3}", "stratum", "n");
+    for (name, _) in cols {
+        print!(" {name:>8}");
+    }
+    println!();
+    for (name, st) in STRATA {
+        let rs = in_stratum(results, st);
         if rs.is_empty() {
             continue;
         }
-        let losses: Vec<&Cmp> = rs.iter().flat_map(|r| &r.losses).collect();
-        let rounds: Vec<&RoundCmp> = rs.iter().flat_map(|r| &r.round_cmps).collect();
-        println!(
-            "{:<9} {:>3} {:>7} {:>7} {:>8} {:>8} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7}",
-            name,
-            rs.len(),
-            pct(mean(rs.iter().map(|r| r.modal_ok as u8 as f64))),
-            pct(mean(rs.iter().map(|r| r.p_winner))),
-            pct(mean(rs.iter().map(|r| {
-                (r.real_rounds >= r.rounds_min && r.real_rounds <= r.rounds_max) as u8 as f64
-            }))),
-            pct(mean(rs.iter().map(|r| r.p_rounds))),
-            losses.len(),
-            num(mean(losses.iter().map(|c| c.p))),
-            pct(mean(losses.iter().map(|c| c.in_band as u8 as f64))),
-            num(mean(losses.iter().map(|c| c.pct))),
-            pct(weighted_err(&losses)),
-            pct(mean(rounds.iter().map(|c| c.cmp.rel_err()))),
-            num(mean(rounds.iter().map(|c| c.cmp.p))),
-            num(mean(rs.iter().map(|r| r.score))),
-        );
+        print!("{name:<9} {:>3}", rs.len());
+        for ((col, is_pct), v) in cols.iter().zip(headline(&rs)) {
+            let cell = match (*is_pct, *col) {
+                (true, _) => pct(v),
+                (false, "loss-n") => format!("{v:.0}"),
+                _ => num(v),
+            };
+            print!(" {cell:>8}");
+        }
+        println!();
     }
+}
+
+/// `--seeds K`: the headline of every stratum as mean ± sd across seeds.
+fn print_seed_summary(per_seed: &[Vec<BattleResult>]) {
+    println!();
+    println!(
+        "across {} seeds, mean ± sd (rk-*: per-round losses by type, see below):",
+        per_seed.len()
+    );
+    print!("{:<9} {:>3}", "stratum", "n");
+    let shown: Vec<usize> = (0..COLUMNS.len())
+        .filter(|&i| !matches!(COLUMNS[i].0, "loss-n" | "rk-n"))
+        .collect();
+    for &i in &shown {
+        print!(" {:>15}", COLUMNS[i].0);
+    }
+    println!();
+    for (name, st) in STRATA {
+        let rows: Vec<[f64; 15]> = per_seed
+            .iter()
+            .map(|res| in_stratum(res, st))
+            .filter(|rs| !rs.is_empty())
+            .map(|rs| headline(&rs))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        print!("{name:<9} {:>3}", in_stratum(&per_seed[0], st).len());
+        for &i in &shown {
+            let vals: Vec<f64> = rows.iter().map(|r| r[i]).filter(|v| !v.is_nan()).collect();
+            let cell = if vals.is_empty() {
+                "-".to_string()
+            } else {
+                let m = mean(vals.iter().copied());
+                let sd = (vals.iter().map(|v| (v - m).powi(2)).sum::<f64>()
+                    / (vals.len().max(2) - 1) as f64)
+                    .sqrt();
+                if COLUMNS[i].1 {
+                    format!("{:.1}±{:.1}%", 100.0 * m, 100.0 * sd)
+                } else {
+                    format!("{m:.3}±{sd:.3}")
+                }
+            };
+            print!(" {cell:>15}");
+        }
+        println!();
+    }
+}
+
+/// Per-round losses by unit type, fight stratum: when each type dies, not just how many.
+fn print_round_kills(results: &[BattleResult]) {
+    let fights: Vec<&BattleResult> = results
+        .iter()
+        .filter(|r| r.stratum == Stratum::Fight)
+        .collect();
+    let cmps: Vec<&RoundCmp> = fights.iter().flat_map(|r| &r.round_kills).collect();
+    if cmps.is_empty() {
+        return;
+    }
+    println!();
+    println!("per-round losses by type, fight stratum (runs that reached the round): n | mean two-sided p | in 5-95% band | mean percentile | value-weighted error; reach = mean share of runs reaching the round");
+    println!(
+        "{:<6} {:>4} {:>8} {:>8} {:>8} {:>9} {:>7}",
+        "round", "n", "p", "cov90", "pct", "w-err", "reach"
+    );
+    let max_round = cmps.iter().map(|c| c.round).max().unwrap_or(0);
+    let row = |label: String, sel: &dyn Fn(usize) -> bool| {
+        let v: Vec<&Cmp> = cmps
+            .iter()
+            .filter(|c| sel(c.round))
+            .map(|c| &c.cmp)
+            .collect();
+        let reach = mean(
+            fights
+                .iter()
+                .flat_map(|r| &r.reach)
+                .filter(|(round, _)| sel(*round))
+                .map(|(_, share)| *share),
+        );
+        println!(
+            "{:<6} {:>4} {:>8} {:>8} {:>8} {:>9} {:>7}",
+            label,
+            v.len(),
+            num(mean(v.iter().map(|c| c.p))),
+            pct(mean(v.iter().map(|c| c.in_band as u8 as f64))),
+            num(mean(v.iter().map(|c| c.pct))),
+            pct(weighted_err(&v)),
+            pct(reach)
+        );
+    };
+    for r in 1..=max_round {
+        row(r.to_string(), &|round| round == r);
+    }
+    row("all".into(), &|_| true);
 }
 
 fn print_rounds(results: &[BattleResult]) {
@@ -789,16 +1000,35 @@ fn main() -> ExitCode {
         }
     };
     let t0 = Instant::now();
-    let mut results = Vec::new();
-    for (id, bj) in &battles {
-        if !opts.only.is_empty() && !opts.only.iter().any(|p| id.starts_with(p.as_str())) {
-            continue;
-        }
-        match evaluate(id.clone(), bj, &opts) {
-            Ok(r) => results.push(r),
-            Err(e) => eprintln!("skipping {id}: {e}"),
-        }
+    let selected: Vec<&(String, BattleJson)> = battles
+        .iter()
+        .filter(|(id, _)| {
+            opts.only.is_empty() || opts.only.iter().any(|p| id.starts_with(p.as_str()))
+        })
+        .collect();
+    if selected.is_empty() {
+        eprintln!("no battles selected in {}", opts.dir.display());
+        return ExitCode::FAILURE;
     }
+    let mut per_seed: Vec<Vec<BattleResult>> = Vec::new();
+    let mut failed = 0;
+    for k in 0..opts.seeds {
+        let base_seed = opts.seed.wrapping_add(k);
+        let mut results = Vec::new();
+        for (id, bj) in &selected {
+            match evaluate(id.clone(), bj, &opts, base_seed) {
+                Ok(r) => results.push(r),
+                Err(e) => {
+                    if k == 0 {
+                        failed += 1;
+                        eprintln!("failed {id}: {e}");
+                    }
+                }
+            }
+        }
+        per_seed.push(results);
+    }
+    let results = &per_seed[0];
     let secs = t0.elapsed().as_secs_f64();
 
     println!(
@@ -807,18 +1037,30 @@ fn main() -> ExitCode {
         opts.runs,
         opts.seed
     );
+    if failed > 0 {
+        println!(
+            "selected {}, evaluated {}, failed {failed}",
+            selected.len(),
+            results.len()
+        );
+    }
     println!("rules: {}", rules_line(&opts.rules));
     let count = |s: Stratum| results.iter().filter(|r| r.stratum == s).count();
     println!(
-        "strata: empty {}, lopsided {}, fight {}",
+        "strata: empty {}, lopsided {}, fight {}; synthetic (instant-calculation) round logs, not compared: {}",
         count(Stratum::Empty),
         count(Stratum::Lopsided),
-        count(Stratum::Fight)
+        count(Stratum::Fight),
+        results.iter().filter(|r| r.synthetic_log).count()
     );
     println!();
-    print_headline(&results);
-    print_rounds(&results);
-    print_post(&results);
+    print_headline(results);
+    print_rounds(results);
+    print_round_kills(results);
+    print_post(results);
+    if per_seed.len() > 1 {
+        print_seed_summary(&per_seed);
+    }
 
     let mut sorted: Vec<&BattleResult> = results.iter().collect();
     sorted.sort_by(|a, b| a.score.total_cmp(&b.score).then(a.id.cmp(&b.id)));
@@ -836,5 +1078,9 @@ fn main() -> ExitCode {
         }
     }
     eprintln!("({secs:.1} s)");
+    if failed > 0 {
+        eprintln!("{failed} of {} selected battles failed", selected.len());
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }

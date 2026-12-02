@@ -15,19 +15,30 @@ pub fn run_serial(prep: &Prepared, runs: u64, seed: u64) -> Vec<Outcome> {
 
 /// Simulate `runs` battles, in parallel when the `parallel` feature is on.
 pub fn run(prep: &Prepared, runs: u64, seed: u64) -> Vec<Outcome> {
+    run_with(prep, runs, seed, Simulator::new)
+}
+
+/// Like [`run`], with per-round kills recorded ([`Outcome::round_killed`]). The outcomes are
+/// otherwise identical.
+pub fn run_traced(prep: &Prepared, runs: u64, seed: u64) -> Vec<Outcome> {
+    run_with(prep, runs, seed, Simulator::traced)
+}
+
+fn run_with(prep: &Prepared, runs: u64, seed: u64, make: fn() -> Simulator) -> Vec<Outcome> {
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
         (0..runs)
             .into_par_iter()
-            .map_init(Simulator::new, |sim, i| {
-                sim.run(prep, &mut Rng::for_run(seed, i))
-            })
+            .map_init(make, |sim, i| sim.run(prep, &mut Rng::for_run(seed, i)))
             .collect()
     }
     #[cfg(not(feature = "parallel"))]
     {
-        run_serial(prep, runs, seed)
+        let mut sim = make();
+        (0..runs)
+            .map(|i| sim.run(prep, &mut Rng::for_run(seed, i)))
+            .collect()
     }
 }
 
