@@ -9,9 +9,10 @@ This file holds aggregates only: no fixture contents, no unit counts from real b
 ```sh
 cargo run --release --bin validate -- fixtures/battles --runs 1000          # seed 1 by default
 cargo run --release --bin validate -- fixtures/battles --runs 1000 --detail <id-prefix>   # one battle, round by round
+cargo run --release --bin validate -- fixtures/battles --runs 1000 --seeds 5   # adds mean ± sd across seeds 1..5
 ```
 
-The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored). Each battle runs 1000 times with seed `mix(seed, hash(id))`, so the output is identical from run to run. Open rules can be switched from the command line (`--bounce`, `--explosion`, `--rf-living`, `--integer-stats`, `--instant`, `--rf S:T=N`) to compare variants, and `--only` restricts the corpus.
+The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored). Each battle runs 1000 times with seed `mix(seed, hash(id))`, so the output is identical from run to run. Open rules can be switched from the command line (`--bounce`, `--explosion`, `--rf-living`, `--integer-stats`, `--instant`, `--rf S:T=N`) to compare variants, and `--only` restricts the corpus. `--seeds K` replays the corpus with K consecutive seeds and prints the headline as mean ± sd: the sd is Monte Carlo noise only (the 14 fights stay 14 independent reports). `validate` exits 1 if no battle is selected or any selected battle fails to evaluate.
 
 **Strata.** They are set from the input alone, so a rule switch can't move a battle between them:
 
@@ -35,6 +36,9 @@ The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored)
 | rnd-err | mean relative error \|sim mean − real\| / max(real, 1) of every per-round number (strength, hits, absorbed per side), using the runs that reached that round |
 | rnd-p | mean two-sided p of those per-round numbers |
 | score | per battle, the mean of: P(real winner), P(real rounds), mean loss p, and mean per-round p (a real round that no run reached scores 0). Then averaged over battles |
+| rk-n, rk-p, rk-cov | (stage 2, multi-seed table and the per-round losses table) units lost per round, side and type against the runs that reached that round: count, mean two-sided p, share in the 5–95% band. It catches a type dying in the wrong round, which the total-loss columns can't see. Not part of the score |
+
+**Synthetic round logs** (stage 2). Instant-calculation reports carry a placeholder round log. `validate` recognises one from the report alone (exactly 1 round, one side lost everything and the other nothing, the survivor's strength a nonzero multiple of 10⁴; all 16 in the corpus, no real fight) and never compares it, whatever `--instant` says. Every other real round is compared with the runs that simulated it; if none did, instant-calculated runs included, it scores 0 and is counted under "real rounds never reached".
 
 The per-round table splits the per-round numbers by round. Each cell gives the mean relative error | the value-weighted error | the share in the 5–95% band | the mean p. The relative error is dominated by end-of-battle rounds with a handful of survivors, where small numbers make it huge; the weighted error and the band are the better reads there. Round 1 is the sharpest mechanical test, because every run starts it from the same state as reality.
 
@@ -185,3 +189,102 @@ Speed, roughly by expected value:
 5. **Materialize untouched units lazily.** Full-health units of a type are identical until first hit. That saves the `reset` and `compact` passes (10% combined) and memory for million-unit fleets.
 6. **Rayon scratch reuse.** `map_init` builds a `Simulator` per split. Use `with_min_len`, or thread-local scratch, so huge battles don't allocate megabytes per task. It matters most for small run counts.
 7. **Benchmark hygiene.** Measure on a quiet machine, and add a million-unit scenario to catch cache effects that 100k units don't show.
+
+---
+
+## Stage 2 — GPT-6.2-astra review
+
+**Commits:** `decd9c5` (anonymizer), `1d0a96c` (engine correctness), `053f0dc` (validate), `d258b22` (skip the last compaction, short-batch bench), `0cfca3a` (rapid-fire fast path), plus this log. Measured 2026-12-02 on the same machine, which was again shared: load average 6–29 during the runs.
+
+An external review made 12 suggestions. Each one was checked against the code and reproduced where possible before it was accepted. **No accepted change alters a simulated outcome.** The corpus output is byte-identical to stage 1 for seeds 1–5, so accuracy is unchanged by construction. What changed is what the harness can see, and which inputs the engine gets right.
+
+### Verdicts
+
+| # | Suggestion | Verdict | Evidence |
+|---|---|---|---|
+| 1 | Anonymizer passes unfiltered fields through | **Accepted** (privacy) | Reproduced: a synthetic record with a player name and coordinates under `target`, `roundLog`, `left`, `lost` and `loot` leaked them; the old code fails 4 of 5 new tests. Every field is now rebuilt from an allowlist. Re-anonymizing the 99 fixtures reproduces them exactly, so no needed number is lost. The current fixtures were clean: `target` only ever held `planet`, `moon` or `anomaly`. The tests run in CI |
+| 2 | Float rounding drops a point from whole stats | **Accepted** | Reproduced: `50 × (1 + 130/100)` = 114.99999999999999, so a light fighter at +130% fired 114. Now stat × (100 + pct) / 100, which is exact for every whole percent 0–1000 on every base stat (tested). No group in the corpus sits on such a boundary: validate output unchanged |
+| 3 | Instant calculation can award an impossible win | **Accepted** (guard), RF-bound part **deferred** | Reproduced: 10 stock battleships against a stock large shield dome was an instant attacker win, but 10 × 1000 never exceeds the dome's 10,000 shield, so it is a 6-round draw. Guard added: one round of concentrated, non-bouncing fire must exceed each weak type's shield. The guard now also honours `--rf` overrides. Deferred: treating the rapid-fire factor as an upper bound. Chains are geometric, so there is no upper bound, and any quantile would be an invented rule. Both are recorded as *assumed* in RULES §3.8 and *Known gaps* |
+| 4 | Instant prediction drops the evidence used to score it | **Accepted** | Reproduced: with `--instant 1` the old harness silently dropped 4 real rounds from the fight stratum (score 0.811; it is 0.787 when they count as misses). With `--instant off` it scored the 16 lopsided battles against synthetic numbers (rnd-err 33.1%, score 0.875). Synthetic logs are now recognised from the report alone. The test is: 1 round, all-or-nothing losses, and the survivor's strength a multiple of 10⁴. That matches all 16 lopsided logs and none of the 14 fights. Synthetic logs are never compared, and an unreached real round always scores 0. Default numbers are unchanged |
+| 5 | Counts can wrap or truncate | **Accepted** | Reproduced: duplicate `u64::MAX` counts overflowed. Group and side totals now use checked addition, a side that doesn't fit a `usize` array is rejected, and both return `Error::TooManyUnits` (tested). On 64-bit hosts the `usize` check can't fail. On wasm32 it rejects more than 4.29 billion units even for instant battles, which is an acceptable edge |
+| 6 | A missile invalidates a battle | **Accepted** | Reproduced: `is_combatant()` ran after a table lookup that never contains missiles, so ID 502 failed as an unknown unit. 502 and 503 are now skipped by ID before the lookup, and other unknown IDs (504, 999) still fail (tested) |
+| 7 | `validate` succeeds on zero battles | **Accepted** | Reproduced: an empty directory exited with status 0. It now exits 1 when nothing is selected or any selected battle fails, and prints the selected, evaluated and failed counts |
+| 8 | Carry reported per-unit effective stats | **Deferred** | Right idea, and already next idea #1. It needs the raw records to carry those stats, and they live in a project this repo must not read. Nothing in this repo can test it, and there's no corpus evidence for the change yet |
+| 9 | Compare when each unit type dies | **Accepted** | Added an opt-in kill trace (`Simulator::traced`, `mc::run_traced`; tested to leave the RNG stream unchanged), a per-round losses table, `rk-*` columns, and `--seeds K` for mean ± sd. It isn't part of the score, so stage 1 and stage 2 scores stay comparable. First use: the explosion A/B below |
+| 10 | Skip rapid-fire work for groups that can't chain | **Accepted** | Outcomes identical (obs output on all three scenarios, plus corpus). Interleaved, best of 4: single/small 5.98 → 5.52 µs, mid 525 → 508 µs, huge 5.43 → 5.21 ms. The reviewer estimated 2–4% on huge; measured best-of is about 4% |
+| 11 | Skip compaction after the last round | **Accepted** | Outcomes identical; tested that a reused simulator matches a fresh one. Interleaved, best of 3: single/small 6.12 → 5.85 µs (every round), mid 516 → 511 µs, huge 5.35 → 5.29 ms |
+| 12 | Bound Rayon scratch creation; benchmark short batches | **Bench accepted, chunking rejected** | The claim holds and is worse than stated. An instrumented `map_init` built 96–98 simulators for 100 huge runs, about 600 for 1,000, and about 800 for 2,000 mid runs: close to one per run for short batches. But static contiguous chunks were slower where load balance matters. Interleaved, best of 3: parallel/small 1.26M (map_init) vs 1.08M (2 chunks per thread) vs 1.17M (8 per thread) sims/s, and parallel/mid 15.7k vs 11.2k vs 14.7k. Huge was 1.06k vs 1.06k vs 1.17k, and huge/100 1.02k vs 0.99k vs 1.18k, both inside the noise at load 12–29. With 4 efficiency cores, work stealing beats saving allocations. Kept `map_init`, and added `parallel/huge/100` to the benchmarks |
+
+### Accuracy
+
+`validate fixtures/battles --runs 1000` (seed 1; the default rules, as in stage 1). The headline is identical to stage 1:
+
+```
+stratum     n   winner   P(win)   rnd-in   P(rnd)   loss-n   loss-p    cov90      pct loss-err  rnd-err    rnd-p    score
+all        99    99.0%    99.0%   100.0%    98.3%      120    0.938    98.3%    0.499     0.2%    16.4%    0.520    0.977
+fight      14    92.9%    92.9%   100.0%    88.3%      104    0.928    98.1%    0.498     0.2%    16.4%    0.520    0.837
+```
+
+New, `--seeds 5` (seeds 1–5). The ± is Monte Carlo noise only, and is the same for stage 1 seed by seed:
+
+| stratum | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| all (99) | 99.0% | 99.0% | 98.3±0.0% | 0.938±0.001 | 98.3% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.977±0.000 | 0.679±0.002 | 90.6±0.4% |
+| fight (14) | 92.9% | 92.9% | 88.3±0.2% | 0.928±0.001 | 98.1% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.837±0.001 | 0.679±0.002 | 90.6±0.4% |
+
+New, per-round losses by type (fight stratum, seed 1). `reach` is the share of runs that got to the round:
+
+```
+round     n        p    cov90      pct     w-err   reach
+1        99    0.693    92.9%    0.511      1.3%  100.0%
+2        93    0.686    92.5%    0.450      1.5%   91.9%
+3        66    0.721    97.0%    0.495      2.3%   91.7%
+4        36    0.600    83.3%    0.502      2.9%  100.0%
+5        34    0.689    91.2%    0.519     14.7%   97.7%
+6        15    0.449    46.7%    0.680     58.9%  100.0%
+all     343    0.676    90.4%    0.499      1.8%   96.1%
+```
+
+Round 2 kills slightly too much (mean percentile 0.450). Round 6 is the corpus draw alone, whose defender is tougher than its `techPct` says.
+
+**Explosion rule, revisited with the new metrics** (5 seeds × 1000 runs, paired seeds, every-hit vs hull-only):
+
+| fights | loss-p | cov90 | loss-err | rnd-p | rk-p | rk-cov | score |
+|---|---|---|---|---|---|---|---|
+| all 14 | 0.928 vs 0.918 | 98.1% vs 95.2% | 0.2% vs 0.6% | 0.521 vs 0.533 | 0.679 vs 0.691 | 90.6% vs 91.2% | 0.837 vs 0.841 |
+| 13, without the draw | 0.946 vs 0.923 | 98.8% vs 94.2% | 0.2% vs 0.6% | 0.586 vs 0.584 | 0.700 vs 0.686 | 94.3% vs 91.9% | 0.863 vs 0.858 |
+
+Seed noise is ±0.002, so the differences are real for this corpus. Hull-only's edge on all 14 comes entirely from the draw, which is confounded by missing per-ship bonuses. Without that battle, every-hit leads on every number except rnd-p, which is a tie. Every-hit stays the default. The rule is still open with 13 reports, and RULES §3.5 now says it leans every-hit.
+
+Post-battle checks are unchanged: moon 16/16; rebuild n=53, error 7.7%, 94.3% in band; lost resources n=25, error 9.3%, 92.0% in band; loot without a win 0.
+
+### Speed
+
+`cargo bench`, stage 1 code (`4b88c7b` with the new benchmark list) against stage 2 (`0cfca3a`), interleaved A/B/A/B over 3 rounds on the same contended machine. The table gives the best criterion median of the 3, with the worst in brackets.
+
+| Benchmark | Stage 1 code | Stage 2 | Change |
+|---|---|---|---|
+| single/small | 6.36 µs [7.21] · 157k sims/s | 5.57 µs [6.16] · 180k sims/s | −12% |
+| single/mid | 540 µs [554] · 1,850 sims/s | 507 µs [564] · 1,970 sims/s | −6% (see below) |
+| single/huge (100k vs 100k) | 5.60 ms [5.73] · 179 sims/s | 5.35 ms [5.64] · 187 sims/s | −4.5% |
+| parallel/small (12 threads) | 0.92 µs · 1.09M sims/s [1.00M] | 0.77 µs · 1.29M sims/s [1.09M] | not resolvable |
+| parallel/mid | 72 µs · 13.8k sims/s [11.9k] | 62 µs · 16.1k sims/s [11.9k] | not resolvable |
+| parallel/huge (1,000 runs) | 0.99 ms · 1,012 sims/s [597] | 0.67 ms · 1,495 sims/s [967] | not resolvable |
+| parallel/huge/100 (new) | 1.01 ms · 988 sims/s [688] | 0.67 ms · 1,491 sims/s [949] | not resolvable |
+| prepare/huge | 822 ns [907] | 865 ns [1,095] | +5%, once per battle |
+
+- **Single-thread gains are real:** each row wins in most paired rounds. The parts are skip-compaction plus the rapid-fire fast path. Mid was noisy at load 33–40 (stage 2 lost 2 of 3 rounds there), so it was re-run alone at load about 9 over 6 interleaved rounds. Best medians: 497 µs (stage 1), 496 µs (skip-compaction only) and 482 µs (stage 2, −3%). Stage 2 won 5 of the 6 rounds.
+- **Parallel rows can't be compared.** Load ran from 9 to 40 during the runs, and stage 2's best parallel numbers all come from round 3, when load fell mid-run. Only the single-thread gains (4–12%) should carry over to them. The parallel code path is the same as in stage 1.
+- `prepare/huge` grew by the checked additions and the per-group rapid-fire flags. That is about 40 ns per battle, while a single huge run is 5 ms.
+- Stage 1's published best numbers (6.1 µs, 504 µs, 5.14 ms) came from a quieter session. Compare stages through the interleaved columns above, not across sessions.
+
+### Tried and rejected
+
+| Change | Result | Why rejected |
+|---|---|---|
+| Static Rayon chunks (2 or 8 per thread, one simulator each) instead of `map_init` | parallel/small 1.26M → 1.08M / 1.17M sims/s; mid 15.7k → 11.2k / 14.7k; huge and huge/100 within noise | Loses load balance on a P+E-core machine; saving allocations doesn't pay it back |
+| Rapid fire as an upper bound in the instant-calculation "harmless" check | not implemented | Geometric chains have no upper bound; any cutoff would be an invented rule |
+
+### Next ideas
+
+Unchanged from stage 1, except that items 2 (per-round kill comparison) and 3 (multi-seed `validate`) are done, and the Rayon item now reads: **bound simulator creation without losing balance.** Try `map_init` with `with_min_len(runs / (threads × 8))`, or thread-local scratch, measured on a quiet machine. The short-batch build count (about one simulator per run) is real, but at load 12–29 its cost is below the noise.
