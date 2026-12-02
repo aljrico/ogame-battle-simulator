@@ -1,6 +1,6 @@
 [package]
 name = "ogame-battle-simulator"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 description = "Fast, correctness-first OGame combat simulator, validated against real battle reports"
 license = "MIT OR Apache-2.0"
@@ -8,5 +8,47 @@ repository = "https://github.com/aljrico/ogame-battle-simulator"
 readme = "README.md"
 keywords = ["ogame", "simulator", "combat", "monte-carlo", "wasm"]
 categories = ["games", "simulation", "wasm"]
+exclude = ["fixtures/battles/", "fixtures/raw/"]
+
+[features]
+default = ["parallel", "json"]
+# Monte Carlo runs spread over threads with Rayon. Leave it off for WASM.
+parallel = ["dep:rayon"]
+# Reading battles and fixtures from JSON (the CLI and the accuracy harness need it).
+json = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
+rayon = { version = "1.10", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[build-dependencies]
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bin]]
+name = "obs"
+required-features = ["json"]
+
+[[bin]]
+name = "validate"
+required-features = ["json"]
+
+[[bench]]
+name = "sim"
+harness = false
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[profile.bench]
+codegen-units = 1
+lto = "thin"
+
+# `cargo build --profile profiling` for sampling profilers: release speed plus symbols.
+[profile.profiling]
+inherits = "release"
+debug = true

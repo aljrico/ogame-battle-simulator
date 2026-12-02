@@ -8,6 +8,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --lib --no-default-features -- -D warnings
       - run: cargo test
+      # The engine must stay WASM-compatible without Rayon.
+      - run: cargo build --lib --target wasm32-unknown-unknown --no-default-features

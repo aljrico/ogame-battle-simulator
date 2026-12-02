@@ -1,0 +1,621 @@
+//! One battle, simulated shot by shot. Every rule here is specified in `docs/RULES.md`;
+//! the section numbers in the comments point there.
+
+use std::fmt;
+
+use crate::data;
+use crate::model::{Battle, BounceRule, ExplosionCheck, Rules};
+use crate::rng::{chance_threshold, Rng};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Side {
+    Attacker,
+    Defender,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Winner {
+    Attacker,
+    Defender,
+    Draw,
+}
+
+impl Winner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Winner::Attacker => "attacker",
+            Winner::Defender => "defender",
+            Winner::Draw => "draw",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    UnknownUnit(u16),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::UnknownUnit(id) => write!(f, "unknown unit id {id}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// All units of one type in one fleet, with stats after technology (section 2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub side: Side,
+    /// Index of the fleet within its side.
+    pub fleet: usize,
+    pub unit: u16,
+    pub count: u64,
+    /// Damage per shot: weapon after tech, floored to an integer (sections 3.9 and 7).
+    pub damage: f64,
+    /// Weapon after tech, not floored. Used for the instant-calculation strength ratio.
+    pub weapon: f64,
+    /// Shield after tech.
+    pub shield: f64,
+    /// Starting hull: SI / 10 after armour tech (section 1).
+    pub hull: f64,
+    /// Build cost (metal, crystal, deuterium) of one unit.
+    pub cost: [f64; 3],
+    pub is_defense: bool,
+    bounce_below: f64,
+    explode_below_hull: f64,
+    inv_hull: f64,
+}
+
+/// A battle turned into per-group stats and rapid-fire tables, ready to be simulated many
+/// times. Building it is the only place that allocates per battle.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    groups: Vec<Group>,
+    n_attacker: usize,
+    /// Rapid-fire continuation thresholds, `[shooter group][target group]`, side-local
+    /// indices. `0` means no rapid fire.
+    rf_att: Vec<u64>,
+    rf_def: Vec<u64>,
+    instant: Option<Winner>,
+    rules: Rules,
+}
+
+impl Prepared {
+    pub fn new(battle: &Battle, rules: &Rules) -> Result<Self, Error> {
+        let mut groups = Vec::new();
+        for (side, fleets) in [
+            (Side::Attacker, &battle.attackers),
+            (Side::Defender, &battle.defenders),
+        ] {
+            for (fi, fleet) in fleets.iter().enumerate() {
+                // Firing order within a side: fleet by fleet, unit ids ascending (section 3.3).
+                let mut units: Vec<(u16, u64)> = Vec::new();
+                for &(id, n) in &fleet.units {
+                    let stats = data::unit(id).ok_or(Error::UnknownUnit(id))?;
+                    if n == 0 || !stats.is_combatant() {
+                        continue;
+                    }
+                    match units.iter_mut().find(|(u, _)| *u == id) {
+                        Some((_, c)) => *c += n,
+                        None => units.push((id, n)),
+                    }
+                }
+                units.sort_unstable();
+                let wm = 1.0 + fleet.tech.weapon / 100.0;
+                let sm = 1.0 + fleet.tech.shield / 100.0;
+                let am = 1.0 + fleet.tech.armour / 100.0;
+                for (id, count) in units {
+                    let s = data::unit(id).expect("checked above");
+                    let weapon = s.weapon * wm;
+                    let (mut shield, mut hull) =
+                        (s.shield * sm, s.structural_integrity / 10.0 * am);
+                    if rules.integer_stats {
+                        shield = shield.floor();
+                        hull = hull.floor().max(1.0);
+                    }
+                    groups.push(Group {
+                        side,
+                        fleet: fi,
+                        unit: id,
+                        count,
+                        damage: weapon.floor(),
+                        weapon,
+                        shield,
+                        hull,
+                        cost: [s.metal, s.crystal, s.deuterium],
+                        is_defense: s.is_defense(),
+                        bounce_below: shield * 0.01,
+                        explode_below_hull: hull * rules.explode_below,
+                        inv_hull: 1.0 / hull,
+                    });
+                }
+            }
+        }
+        let n_attacker = groups
+            .iter()
+            .take_while(|g| g.side == Side::Attacker)
+            .count();
+        let (att, def) = groups.split_at(n_attacker);
+        let rf_att = rf_table(att, def, rules);
+        let rf_def = rf_table(def, att, rules);
+        let instant = instant_winner(att, def, rules);
+        Ok(Prepared {
+            groups,
+            n_attacker,
+            rf_att,
+            rf_def,
+            instant,
+            rules: rules.clone(),
+        })
+    }
+
+    /// All groups: attackers first, then defenders. Outcome vectors use this order.
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+
+    pub fn attacker_groups(&self) -> &[Group] {
+        &self.groups[..self.n_attacker]
+    }
+
+    pub fn defender_groups(&self) -> &[Group] {
+        &self.groups[self.n_attacker..]
+    }
+
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// The instant-calculation winner if this battle is decided without rounds (section 3.8).
+    pub fn instant(&self) -> Option<Winner> {
+        self.instant
+    }
+
+    pub fn total_units(&self, side: Side) -> u64 {
+        self.groups
+            .iter()
+            .filter(|g| g.side == side)
+            .map(|g| g.count)
+            .sum()
+    }
+
+    /// Total weapon strength of one side (unfloored weapon x count).
+    pub fn strength(&self, side: Side) -> f64 {
+        side_strength(match side {
+            Side::Attacker => self.attacker_groups(),
+            Side::Defender => self.defender_groups(),
+        })
+    }
+}
+
+fn side_strength(groups: &[Group]) -> f64 {
+    groups.iter().map(|g| g.weapon * g.count as f64).sum()
+}
+
+fn rf_table(shooters: &[Group], targets: &[Group], rules: &Rules) -> Vec<u64> {
+    let mut t = Vec::with_capacity(shooters.len() * targets.len());
+    for s in shooters {
+        for g in targets {
+            let mut n = data::rapidfire(s.unit, g.unit);
+            for &(a, b, m) in &rules.rapidfire_overrides {
+                if a == s.unit && b == g.unit {
+                    n = m;
+                }
+            }
+            // Section 3.6: after a shot at this type, fire again with probability (n-1)/n.
+            t.push(if n > 1 {
+                chance_threshold((n - 1) as f64 / n as f64)
+            } else {
+                0
+            });
+        }
+    }
+    t
+}
+
+fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner> {
+    let ratio = rules.instant_ratio?;
+    if att.is_empty() || def.is_empty() {
+        return None;
+    }
+    let (a, d) = (side_strength(att), side_strength(def));
+    let (winner, strong, weak) = if a >= d * ratio && a > 0.0 {
+        (Winner::Attacker, att, def)
+    } else if d >= a * ratio && d > 0.0 {
+        (Winner::Defender, def, att)
+    } else {
+        return None;
+    };
+    // Extra conditions (section 3.8), all conservative: the strong side's fire gets through
+    // every weak unit type's shield, it has enough armed units to aim at every weak unit,
+    // and the weak side cannot even bring one strong unit into explosion range in six rounds.
+    let gets_through = weak.iter().all(|w| {
+        strong
+            .iter()
+            .any(|s| s.damage > 0.0 && s.damage >= w.bounce_below)
+    });
+    let armed: u64 = strong
+        .iter()
+        .filter(|s| s.damage > 0.0)
+        .map(|s| s.count)
+        .sum();
+    let weak_units: u64 = weak.iter().map(|w| w.count).sum();
+    let max_rf = weak
+        .iter()
+        .flat_map(|w| {
+            strong
+                .iter()
+                .map(move |s| data::rapidfire(w.unit, s.unit) as f64)
+        })
+        .fold(1.0, f64::max);
+    let weak_damage: f64 = weak.iter().map(|w| w.damage * w.count as f64).sum::<f64>()
+        * max_rf
+        * rules.max_rounds as f64;
+    let min_strong_hull = strong.iter().map(|s| s.hull).fold(f64::INFINITY, f64::min);
+    let harmless = weak_damage < (1.0 - rules.explode_below) * min_strong_hull;
+    let enough_shots = armed.saturating_mul(rules.max_rounds as u64) >= weak_units;
+    (gets_through && harmless && enough_shots).then_some(winner)
+}
+
+/// What one side did in one round, as combat reports show it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RoundSide {
+    /// Total damage of every shot fired (after flooring each shot).
+    pub strength: f64,
+    /// Shots fired, rapid fire included.
+    pub hits: u64,
+    /// Damage absorbed by this side's shields.
+    pub absorbed: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RoundStats {
+    pub attacker: RoundSide,
+    pub defender: RoundSide,
+}
+
+/// The result of one simulated battle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub winner: Winner,
+    /// Rounds fought: 0 if a side had no units, 1 for instant calculation.
+    pub rounds: u8,
+    /// Decided by instant calculation (section 3.8); `round_stats` is then empty.
+    pub instant: bool,
+    /// Units destroyed per group, in [`Prepared::groups`] order.
+    pub killed: Vec<u64>,
+    /// Destroyed defenses rebuilt after the battle, per group (section 4).
+    pub repaired: Vec<u64>,
+    pub round_stats: Vec<RoundStats>,
+}
+
+impl Outcome {
+    /// Resource value (metal + crystal + deuterium) of one side's destroyed units, before
+    /// any rebuild. This is what reports call "lost".
+    pub fn lost_value(&self, prep: &Prepared, side: Side) -> f64 {
+        prep.groups
+            .iter()
+            .zip(&self.killed)
+            .filter(|(g, _)| g.side == side)
+            .map(|(g, &k)| k as f64 * (g.cost[0] + g.cost[1] + g.cost[2]))
+            .sum()
+    }
+
+    /// Debris field (metal, crystal, deuterium), section 4.
+    pub fn debris(&self, prep: &Prepared) -> [f64; 3] {
+        let u = &prep.rules.universe;
+        let mut d = [0.0; 3];
+        for (g, &k) in prep.groups.iter().zip(&self.killed) {
+            let share = if g.is_defense {
+                u.debris_defense
+            } else {
+                u.debris_ships
+            };
+            if share <= 0.0 || k == 0 {
+                continue;
+            }
+            d[0] += k as f64 * g.cost[0] * share;
+            d[1] += k as f64 * g.cost[1] * share;
+            if u.debris_deuterium {
+                d[2] += k as f64 * g.cost[2] * share;
+            }
+        }
+        d
+    }
+
+    /// Moon chance in whole percent, section 4.
+    pub fn moon_chance(&self, prep: &Prepared) -> u32 {
+        let u = &prep.rules.universe;
+        let total: f64 = self.debris(prep).iter().sum();
+        ((total / u.moon_debris_per_pct).floor() as u32).min(u.moon_cap_pct)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Unit {
+    hull: f64,
+    shield: f64,
+    group: u32,
+}
+
+#[derive(Debug, Default, Clone)]
+struct SideState {
+    units: Vec<Unit>,
+    alive_by_group: Vec<u64>,
+    alive: usize,
+}
+
+impl SideState {
+    fn reset(&mut self, groups: &[Group]) {
+        self.units.clear();
+        self.alive_by_group.clear();
+        for (i, g) in groups.iter().enumerate() {
+            self.units.extend(std::iter::repeat_n(
+                Unit {
+                    hull: g.hull,
+                    shield: g.shield,
+                    group: i as u32,
+                },
+                g.count as usize,
+            ));
+            self.alive_by_group.push(g.count);
+        }
+        self.alive = self.units.len();
+    }
+
+    /// End of round: drop destroyed units (section 3.7) and regenerate shields for the next
+    /// round (section 3.2).
+    fn compact(&mut self, groups: &[Group]) {
+        let mut j = 0;
+        for i in 0..self.units.len() {
+            let mut u = self.units[i];
+            if u.hull > 0.0 {
+                u.shield = groups[u.group as usize].shield;
+                self.units[j] = u;
+                j += 1;
+            }
+        }
+        self.units.truncate(j);
+        debug_assert_eq!(j, self.alive);
+    }
+}
+
+/// Reusable scratch space for simulating one prepared battle many times.
+#[derive(Debug, Default, Clone)]
+pub struct Simulator {
+    att: SideState,
+    def: SideState,
+    att_shooters: Vec<u64>,
+    def_shooters: Vec<u64>,
+}
+
+impl Simulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Simulate one battle. The outcome depends only on `prep` and the RNG state.
+    pub fn run(&mut self, prep: &Prepared, rng: &mut Rng) -> Outcome {
+        let att_groups = prep.attacker_groups();
+        let def_groups = prep.defender_groups();
+        let rules = &prep.rules;
+        let mut killed = vec![0u64; prep.groups.len()];
+        let mut round_stats = Vec::new();
+
+        let n_att = prep.total_units(Side::Attacker);
+        let n_def = prep.total_units(Side::Defender);
+        let (winner, rounds, instant) = if n_att == 0 || n_def == 0 {
+            // No combat: the side with units wins without a round (section 3).
+            let w = if n_def == 0 && n_att > 0 {
+                Winner::Attacker
+            } else if n_att == 0 && n_def > 0 {
+                Winner::Defender
+            } else {
+                Winner::Draw
+            };
+            (w, 0, false)
+        } else if let Some(w) = prep.instant {
+            let loser = if w == Winner::Attacker {
+                Side::Defender
+            } else {
+                Side::Attacker
+            };
+            for (k, g) in killed.iter_mut().zip(&prep.groups) {
+                if g.side == loser {
+                    *k = g.count;
+                }
+            }
+            (w, 1, true)
+        } else {
+            self.att.reset(att_groups);
+            self.def.reset(def_groups);
+            let mut rounds = 0u8;
+            while rounds < rules.max_rounds {
+                rounds += 1;
+                let mut stats = RoundStats::default();
+                // Both sides fire at the state at the start of the round (section 3.3): a
+                // unit destroyed in this round still fires, because it stays in the shooter
+                // counts and only leaves at compaction.
+                self.att_shooters.clone_from(&self.att.alive_by_group);
+                self.def_shooters.clone_from(&self.def.alive_by_group);
+                fire(
+                    &self.att_shooters,
+                    att_groups,
+                    &prep.rf_att,
+                    &mut self.def,
+                    def_groups,
+                    rules,
+                    rng,
+                    &mut stats.attacker,
+                    &mut stats.defender.absorbed,
+                );
+                fire(
+                    &self.def_shooters,
+                    def_groups,
+                    &prep.rf_def,
+                    &mut self.att,
+                    att_groups,
+                    rules,
+                    rng,
+                    &mut stats.defender,
+                    &mut stats.attacker.absorbed,
+                );
+                self.att.compact(att_groups);
+                self.def.compact(def_groups);
+                round_stats.push(stats);
+                if self.att.alive == 0 || self.def.alive == 0 {
+                    break;
+                }
+            }
+            for (i, k) in killed.iter_mut().enumerate() {
+                *k = if i < prep.n_attacker {
+                    att_groups[i].count - self.att.alive_by_group[i]
+                } else {
+                    let j = i - prep.n_attacker;
+                    def_groups[j].count - self.def.alive_by_group[j]
+                };
+            }
+            let w = match (self.att.alive > 0, self.def.alive > 0) {
+                (true, false) => Winner::Attacker,
+                (false, true) => Winner::Defender,
+                _ => Winner::Draw,
+            };
+            (w, rounds, false)
+        };
+
+        let repaired = repairs(prep, &killed, rng);
+        Outcome {
+            winner,
+            rounds,
+            instant,
+            killed,
+            repaired,
+            round_stats,
+        }
+    }
+}
+
+/// Defense rebuild after the battle (section 4). Only the defender's defenses are rebuilt.
+fn repairs(prep: &Prepared, killed: &[u64], rng: &mut Rng) -> Vec<u64> {
+    let u = &prep.rules.universe;
+    let mut out = vec![0u64; killed.len()];
+    for (i, g) in prep.groups.iter().enumerate() {
+        let lost = killed[i];
+        if g.side != Side::Defender || !g.is_defense || lost == 0 || u.repair_pct == 0 {
+            continue;
+        }
+        out[i] = if lost < u.repair_per_unit_below {
+            let t = chance_threshold(u.repair_pct as f64 / 100.0);
+            (0..lost).filter(|_| rng.next_u64() < t).count() as u64
+        } else {
+            let lo = u.repair_pct.saturating_sub(u.repair_spread_pct);
+            let hi = (u.repair_pct + u.repair_spread_pct).min(100);
+            let pct = lo as u64 + rng.below((hi - lo + 1) as u64);
+            ((lost as f64 * pct as f64 / 100.0).round() as u64).min(lost)
+        };
+    }
+    out
+}
+
+/// One side fires its round (sections 3.3 to 3.6).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn fire(
+    shooters: &[u64],
+    shooter_groups: &[Group],
+    rf: &[u64],
+    targets: &mut SideState,
+    target_groups: &[Group],
+    rules: &Rules,
+    rng: &mut Rng,
+    stats: &mut RoundSide,
+    target_absorbed: &mut f64,
+) {
+    let n_targets = targets.units.len() as u64;
+    let nt = target_groups.len();
+    let needs_living = rules.rapidfire_needs_living_target;
+    let every_hit = rules.explosion == ExplosionCheck::EveryHit;
+    let bounce_current = rules.bounce == BounceRule::CurrentShield;
+    let mut absorbed = 0.0;
+    for (g, &count) in shooters.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let dmg = shooter_groups[g].damage;
+        let row = &rf[g * nt..(g + 1) * nt];
+        let mut remaining = count;
+        while remaining > 0 {
+            if needs_living && targets.alive == 0 {
+                // Every unit fires its first shot even at a wiped-out side; nothing chains.
+                stats.hits += remaining;
+                stats.strength += remaining as f64 * dmg;
+                break;
+            }
+            remaining -= 1;
+            loop {
+                stats.hits += 1;
+                stats.strength += dmg;
+                let t = rng.below(n_targets) as usize;
+                let unit = &mut targets.units[t];
+                let tg = unit.group as usize;
+                if unit.hull > 0.0 && dmg > 0.0 {
+                    let tgrp = &target_groups[tg];
+                    let shield = unit.shield;
+                    let bounce_below = if bounce_current {
+                        shield * 0.01
+                    } else {
+                        tgrp.bounce_below
+                    };
+                    if dmg < bounce_below {
+                        // Section 3.4: the shot bounces; the shield takes it without loss.
+                        absorbed += dmg;
+                    } else {
+                        let hull_hit = dmg > shield;
+                        if hull_hit {
+                            absorbed += shield;
+                            unit.shield = 0.0;
+                            unit.hull -= dmg - shield;
+                        } else {
+                            absorbed += dmg;
+                            unit.shield = shield - dmg;
+                        }
+                        let dead = if unit.hull <= 0.0 {
+                            true
+                        } else if (every_hit || hull_hit) && unit.hull < tgrp.explode_below_hull {
+                            // Section 3.5: explodes with probability 1 - hull / starting hull.
+                            rng.next_f64() < 1.0 - unit.hull * tgrp.inv_hull
+                        } else {
+                            false
+                        };
+                        if dead {
+                            unit.hull = 0.0;
+                            targets.alive -= 1;
+                            targets.alive_by_group[tg] -= 1;
+                        }
+                    }
+                }
+                if needs_living && targets.alive == 0 {
+                    break;
+                }
+                let thr = row[tg];
+                if thr == 0 || rng.next_u64() >= thr {
+                    break;
+                }
+            }
+        }
+    }
+    *target_absorbed += absorbed;
+}
+
+/// Simulate one battle with a fresh simulator. For many runs, reuse a [`Simulator`].
+pub fn simulate(prep: &Prepared, seed: u64) -> Outcome {
+    Simulator::new().run(prep, &mut Rng::new(seed))
+}
+
+/// Unit stats for an id, re-exported for convenience.
+pub fn unit_name(id: u16) -> &'static str {
+    data::unit(id).map(|u| u.name).unwrap_or("?")
+}

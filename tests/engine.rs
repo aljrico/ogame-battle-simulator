@@ -1,0 +1,272 @@
+//! Rule-by-rule tests on tiny battles. Section numbers refer to docs/RULES.md.
+
+use ogame_battle_simulator::mc::{self, Summary};
+use ogame_battle_simulator::{
+    simulate, Battle, ExplosionCheck, Fleet, Outcome, Prepared, Rng, Rules, Side, Simulator, Tech,
+    Winner,
+};
+
+fn fleet(pct: f64, units: &[(u16, u64)]) -> Fleet {
+    Fleet::new(Tech::new(pct, pct, pct), units)
+}
+
+fn battle(att: Fleet, def: Fleet) -> Battle {
+    Battle {
+        attackers: vec![att],
+        defenders: vec![def],
+    }
+}
+
+fn prep(b: &Battle) -> Prepared {
+    Prepared::new(b, &Rules::default()).unwrap()
+}
+
+fn group(p: &Prepared, side: Side, unit: u16) -> &ogame_battle_simulator::Group {
+    p.groups()
+        .iter()
+        .find(|g| g.side == side && g.unit == unit)
+        .unwrap()
+}
+
+#[test]
+fn tech_percent_is_added_to_100_and_damage_is_floored() {
+    // Section 2: 250 means +250%, so a small cargo's weapon 5 becomes 17.5, fired as 17
+    // (section 3.9).
+    let b = Battle {
+        attackers: vec![Fleet::new(Tech::new(250.0, 200.0, 220.0), &[(202, 1)])],
+        defenders: vec![fleet(200.0, &[(203, 1), (204, 5)])],
+    };
+    let p = prep(&b);
+    let sc = group(&p, Side::Attacker, 202);
+    assert_eq!(sc.damage, 17.0);
+    assert_eq!(sc.shield, 30.0);
+    assert_eq!(sc.hull, 1280.0);
+    let o = simulate(&p, 1);
+    let r1 = o.round_stats[0];
+    assert_eq!(r1.attacker.strength, 17.0);
+    assert_eq!(r1.attacker.hits, 1);
+    // 1 large cargo (15) + 5 light fighters (150 each): 765.
+    assert_eq!(r1.defender.strength, 765.0);
+    assert_eq!(r1.defender.hits, 6);
+    // The small cargo's whole shield (30) absorbs part of the 765.
+    assert_eq!(r1.attacker.absorbed, 30.0);
+    assert_eq!(r1.defender.absorbed, 17.0);
+}
+
+#[test]
+fn unknown_unit_is_an_error() {
+    let b = battle(fleet(0.0, &[(999, 1)]), fleet(0.0, &[(401, 1)]));
+    assert!(Prepared::new(&b, &Rules::default()).is_err());
+}
+
+#[test]
+fn empty_defender_means_no_rounds() {
+    let b = battle(fleet(0.0, &[(202, 10)]), fleet(0.0, &[]));
+    let o = simulate(&prep(&b), 7);
+    assert_eq!(o.winner, Winner::Attacker);
+    assert_eq!(o.rounds, 0);
+    assert!(o.round_stats.is_empty());
+}
+
+#[test]
+fn shots_below_one_percent_of_shield_bounce() {
+    // Section 3.4: a light fighter (50) against a large shield dome (shield 10000): 50 < 100.
+    let b = battle(fleet(0.0, &[(204, 500)]), fleet(0.0, &[(408, 1)]));
+    let o = simulate(&prep(&b), 3);
+    assert_eq!(o.winner, Winner::Draw);
+    assert_eq!(o.rounds, 6);
+    assert_eq!(o.killed.iter().sum::<u64>(), 0);
+    // Bounced shots count as absorbed.
+    assert_eq!(o.round_stats[0].defender.absorbed, 500.0 * 50.0);
+}
+
+#[test]
+fn shields_regenerate_and_hull_does_not() {
+    // Section 3.2. Two light fighters (50 each) against one small shield dome (shield 2000,
+    // hull 2000): every round the shield absorbs everything, so the dome never takes damage.
+    let b = battle(fleet(0.0, &[(204, 30)]), fleet(0.0, &[(407, 1)]));
+    let o = simulate(&prep(&b), 5);
+    assert_eq!(o.rounds, 6);
+    assert_eq!(o.killed.iter().sum::<u64>(), 0);
+    for r in &o.round_stats {
+        assert_eq!(r.defender.absorbed, 1500.0);
+    }
+}
+
+#[test]
+fn every_unit_fires_once_without_rapid_fire() {
+    let b = battle(fleet(0.0, &[(204, 300)]), fleet(0.0, &[(204, 200)]));
+    let o = simulate(&prep(&b), 11);
+    assert_eq!(o.round_stats[0].attacker.hits, 300);
+    assert_eq!(o.round_stats[0].defender.hits, 200);
+    assert_eq!(o.round_stats[0].attacker.strength, 300.0 * 50.0);
+}
+
+#[test]
+fn units_destroyed_in_a_round_still_fire_that_round() {
+    // Section 3.3: one battleship one-shots a rocket launcher, which still fires back.
+    let b = battle(fleet(0.0, &[(207, 1)]), fleet(0.0, &[(401, 1)]));
+    let o = simulate(&prep(&b), 2);
+    assert_eq!(o.rounds, 1);
+    assert_eq!(o.winner, Winner::Attacker);
+    assert_eq!(o.round_stats[0].defender.hits, 1);
+    assert_eq!(o.round_stats[0].attacker.absorbed, 80.0);
+}
+
+#[test]
+fn rapid_fire_averages_n_shots() {
+    // Section 3.6: cruiser vs rocket launcher has RF 10, so a cruiser fires 10 shots on
+    // average while targets are alive. Launchers at +1000% armour survive the round.
+    let b = Battle {
+        attackers: vec![fleet(0.0, &[(206, 2000)])],
+        defenders: vec![Fleet::new(Tech::new(0.0, 0.0, 1000.0), &[(401, 100_000)])],
+    };
+    let o = simulate(&prep(&b), 99);
+    let hits = o.round_stats[0].attacker.hits as f64;
+    assert!((19_000.0..21_000.0).contains(&hits), "{hits}");
+}
+
+#[test]
+fn rapid_fire_stops_once_every_enemy_is_dead() {
+    // Section 3.6: 50 cruisers (RF 10 vs rocket launchers) wipe out 3 launchers at once;
+    // after that, each remaining cruiser fires exactly one shot.
+    let b = battle(fleet(0.0, &[(206, 50)]), fleet(0.0, &[(401, 3)]));
+    let p = prep(&b);
+    let mut sim = Simulator::new();
+    for seed in 0..50 {
+        let o = sim.run(&p, &mut Rng::new(seed));
+        let hits = o.round_stats[0].attacker.hits;
+        assert!((50..=62).contains(&hits), "{hits}");
+    }
+    let without = Rules {
+        rapidfire_needs_living_target: false,
+        ..Rules::default()
+    };
+    let p2 = Prepared::new(&b, &without).unwrap();
+    let o = simulate(&p2, 1);
+    assert!(o.round_stats[0].attacker.hits > 300);
+}
+
+#[test]
+fn explosion_probability_is_one_minus_hull_share() {
+    // Section 3.5. A heavy laser (250 damage) hits a light fighter of hull 400 and shield 0
+    // (shield tech -100%): hull drops to 150 (37.5%), so it explodes with probability 62.5%.
+    let b = Battle {
+        attackers: vec![fleet(0.0, &[(403, 1)])],
+        defenders: vec![Fleet::new(Tech::new(0.0, -100.0, 0.0), &[(204, 1)])],
+    };
+    let p = prep(&b);
+    let mut sim = Simulator::new();
+    let n = 20_000;
+    let mut died = 0;
+    for seed in 0..n {
+        let o = sim.run(&p, &mut Rng::new(seed));
+        if o.round_stats[0].attacker.hits == 1 && o.killed[1] == 1 && o.rounds == 1 {
+            died += 1;
+        }
+    }
+    let share = died as f64 / n as f64;
+    assert!((0.60..0.65).contains(&share), "{share}");
+}
+
+#[test]
+fn explosion_check_variants_differ_on_absorbed_hits() {
+    // A battleship (hull 6000, shield 200) takes 900 hull damage per round from a gauss
+    // cannon. Light fighters (50) never get past its regenerated shield, but under EveryHit
+    // each of their hits rolls for an explosion once the hull is below 70%.
+    let b = battle(fleet(0.0, &[(204, 3), (404, 1)]), fleet(0.0, &[(207, 1)]));
+    let share_killed = |check| {
+        let rules = Rules {
+            explosion: check,
+            ..Rules::default()
+        };
+        let p = Prepared::new(&b, &rules).unwrap();
+        let outcomes = mc::run_serial(&p, 4000, 5);
+        let bs = p
+            .groups()
+            .iter()
+            .position(|g| g.side == Side::Defender)
+            .unwrap();
+        outcomes.iter().filter(|o| o.killed[bs] == 1).count() as f64 / 4000.0
+    };
+    let every = share_killed(ExplosionCheck::EveryHit);
+    let hull_only = share_killed(ExplosionCheck::HullDamageOnly);
+    assert!(every > hull_only + 0.05, "{every} vs {hull_only}");
+}
+
+#[test]
+fn instant_calculation_for_overwhelming_strength() {
+    // Section 3.8: 1000 battleships against one probe is decided without rounds.
+    let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(210, 1)]));
+    let p = prep(&b);
+    assert_eq!(p.instant(), Some(Winner::Attacker));
+    let o = simulate(&p, 1);
+    assert!(o.instant);
+    assert_eq!(o.rounds, 1);
+    assert_eq!(o.winner, Winner::Attacker);
+    assert_eq!(o.lost_value(&p, Side::Attacker), 0.0);
+    assert_eq!(o.lost_value(&p, Side::Defender), 1000.0);
+}
+
+#[test]
+fn deterministic_and_thread_independent() {
+    let b = battle(
+        fleet(100.0, &[(204, 500), (206, 100), (207, 20)]),
+        fleet(100.0, &[(401, 400), (402, 200), (404, 10)]),
+    );
+    let p = prep(&b);
+    assert_eq!(simulate(&p, 42), simulate(&p, 42));
+    let serial: Vec<Outcome> = mc::run_serial(&p, 64, 9);
+    let par: Vec<Outcome> = mc::run(&p, 64, 9);
+    assert_eq!(serial, par);
+}
+
+#[test]
+fn draw_after_six_rounds() {
+    let b = battle(fleet(0.0, &[(408, 1)]), fleet(0.0, &[(408, 1)]));
+    let s = Summary::new(&prep(&b), &mc::run_serial(&prep(&b), 10, 1));
+    assert_eq!(s.draws, 1.0);
+    assert_eq!(s.rounds[6], 1.0);
+}
+
+#[test]
+fn defense_rebuild() {
+    // Section 4: under 10 losses each unit is rebuilt with 70%; above, 60-80% of the losses.
+    let b = battle(
+        fleet(500.0, &[(207, 2000)]),
+        fleet(0.0, &[(401, 1000), (402, 5)]),
+    );
+    let p = prep(&b);
+    let outcomes = mc::run_serial(&p, 200, 3);
+    let rl = p
+        .groups()
+        .iter()
+        .position(|g| g.unit == 401 && g.side == Side::Defender)
+        .unwrap();
+    let ll = p
+        .groups()
+        .iter()
+        .position(|g| g.unit == 402 && g.side == Side::Defender)
+        .unwrap();
+    let mut ll_total = 0;
+    for o in &outcomes {
+        assert_eq!(o.killed[rl], 1000);
+        assert!((600..=800).contains(&o.repaired[rl]), "{}", o.repaired[rl]);
+        assert!(o.repaired[ll] <= 5);
+        ll_total += o.repaired[ll];
+        // Ships are never rebuilt.
+        assert_eq!(o.repaired[0], 0);
+    }
+    let ll_share = ll_total as f64 / (5.0 * outcomes.len() as f64);
+    assert!((0.6..0.8).contains(&ll_share), "{ll_share}");
+}
+
+#[test]
+fn debris_and_moon_chance() {
+    // 30% of destroyed ships' metal and crystal; 1% moon chance per 100k debris, capped.
+    let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(202, 100)]));
+    let p = prep(&b);
+    let o = simulate(&p, 1);
+    assert_eq!(o.debris(&p), [60_000.0, 60_000.0, 0.0]);
+    assert_eq!(o.moon_chance(&p), 1);
+}

@@ -123,7 +123,12 @@
 212 = 5
 217 = 5
 
-[217] # Crawler: no rapid fire
+[217] # Crawler
+210 = 5   # NOT in fandom, maximalcode, alaingilbert or ogamex, which all give the crawler no rapid fire.
+          # Source: our corpus (docs/RULES.md section 3.6). Crawlers fired 4.8 shots each at probes in round 1
+          # (no rapid fire: exactly 1; RF 5: 5.0, the real value at the simulated 5th percentile) and 1.03 in
+          # round 2, where rapid fire stops once every probe is dead (simulated 1.02).
+          # RF 4 and RF 6 miss both rounds. One battle, one account: revisit with more.
 
 [218] # Reaper
 207 = 7
