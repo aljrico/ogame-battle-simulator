@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::data;
-use crate::model::{Battle, BounceRule, ExplosionCheck, Rules};
+use crate::model::{Battle, BounceRule, ExplosionCheck, Rules, Universe};
 use crate::rng::{chance_threshold, Rng};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -634,21 +634,28 @@ fn repairs(prep: &Prepared, killed: &[u64], rng: &mut Rng) -> Vec<u64> {
     let u = &prep.rules.universe;
     let mut out = vec![0u64; killed.len()];
     for (i, g) in prep.groups.iter().enumerate() {
-        let lost = killed[i];
-        if g.side != Side::Defender || !g.is_defense || lost == 0 || u.repair_pct == 0 {
-            continue;
+        if g.side == Side::Defender && g.is_defense {
+            out[i] = rebuilt(killed[i], u, rng);
         }
-        out[i] = if lost < u.repair_per_unit_below {
-            let t = chance_threshold(u.repair_pct as f64 / 100.0);
-            (0..lost).filter(|_| rng.next_u64() < t).count() as u64
-        } else {
-            let lo = u.repair_pct.saturating_sub(u.repair_spread_pct);
-            let hi = (u.repair_pct + u.repair_spread_pct).min(100);
-            let pct = lo as u64 + rng.below((hi - lo + 1) as u64);
-            ((lost as f64 * pct as f64 / 100.0).round() as u64).min(lost)
-        };
     }
     out
+}
+
+/// How many of `lost` destroyed defenses of one type are rebuilt (section 4). Draws from
+/// `rng` only when something can be rebuilt.
+pub fn rebuilt(lost: u64, u: &Universe, rng: &mut Rng) -> u64 {
+    if lost == 0 || u.repair_pct == 0 {
+        return 0;
+    }
+    if lost < u.repair_per_unit_below {
+        let t = chance_threshold(u.repair_pct as f64 / 100.0);
+        (0..lost).filter(|_| rng.next_u64() < t).count() as u64
+    } else {
+        let lo = u.repair_pct.saturating_sub(u.repair_spread_pct);
+        let hi = (u.repair_pct + u.repair_spread_pct).min(100);
+        let pct = lo as u64 + rng.below((hi - lo + 1) as u64);
+        ((lost as f64 * pct as f64 / 100.0).round() as u64).min(lost)
+    }
 }
 
 /// One side fires its round (sections 3.3 to 3.6).

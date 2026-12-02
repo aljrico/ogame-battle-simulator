@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use ogame_battle_simulator::engine::rebuilt;
 use ogame_battle_simulator::json::{unit_map, BattleJson};
 use ogame_battle_simulator::mc::{self, Dist, Summary};
-use ogame_battle_simulator::rng::mix64;
+use ogame_battle_simulator::rng::{mix64, Rng};
 use ogame_battle_simulator::{
     BounceRule, ExplosionCheck, Outcome, Prepared, Rules, Side, Universe, Winner, VERSION,
 };
@@ -23,7 +24,7 @@ use ogame_battle_simulator::{
 const USAGE: &str = "usage: validate <dir> [--runs N] [--seed S] [--seeds K] [--worst K] [--per-battle] [--detail ID]
                 [--bounce max|current] [--explosion every|hull] [--rf-living on|off] [--integer-stats on|off]
                 [--only ID,ID...]
-                [--instant RATIO|off] [--rf SHOOTER:TARGET=N]...
+                [--instant RATIO|off] [--rf SHOOTER:TARGET=N]... [--repair-below N]
 
 Replays every battle JSON in <dir> N times (default 1000) and prints accuracy metrics.
 With --seeds K > 1 the corpus is replayed with seeds S..S+K-1 and the headline numbers are
@@ -114,8 +115,14 @@ struct BattleResult {
     reach: Vec<(usize, f64)>,
     /// Rounds in the real log the simulation never reached in any run.
     rounds_unreached: usize,
+    /// Per real kill entry (side and type with losses) in a round no run reached: the round.
+    /// These count as misses (p 0, outside the band) in the per-round loss columns.
+    kills_unreached: Vec<usize>,
     moon: Option<(f64, f64)>,
     repaired: Vec<Cmp>,
+    /// Per defense type: (real units lost, the rebuild rule applied to exactly that loss).
+    /// Separates the rebuild rule from how well the fight predicts the losses.
+    rebuild_given_loss: Vec<(u64, Cmp)>,
     loot_without_win: bool,
     score: f64,
 }
@@ -229,6 +236,11 @@ fn parse_args() -> Result<Opts, String> {
                         }
                     }
                 }
+            }
+            "--repair-below" => {
+                rules.universe.repair_per_unit_below = next(&mut args, &a)?
+                    .parse()
+                    .map_err(|_| "bad --repair-below")?
             }
             "--rf" => {
                 let v = next(&mut args, &a)?;
@@ -399,6 +411,7 @@ fn evaluate(
     let mut round_kills = Vec::new();
     let mut reach = Vec::new();
     let mut rounds_unreached = 0;
+    let mut kills_unreached = Vec::new();
     let n_groups = prep.groups().len();
     let log = bj.round_log.as_deref().filter(|_| !synthetic);
     if let Some(log) = log {
@@ -412,6 +425,17 @@ fn evaluate(
             reach.push((ri + 1, reached.len() as f64 / outcomes.len() as f64));
             if reached.is_empty() {
                 rounds_unreached += 1;
+                for real in [&r.killed_a, &r.killed_d] {
+                    let real = unit_map(real).map_err(|e| e.to_string())?;
+                    let mut types: Vec<u16> = real
+                        .iter()
+                        .filter(|&&(_, n)| n > 0)
+                        .map(|&(u, _)| u)
+                        .collect();
+                    types.sort_unstable();
+                    types.dedup();
+                    kills_unreached.extend(types.iter().map(|_| ri + 1));
+                }
                 continue;
             }
             for (si, (side, real)) in [(Side::Attacker, &r.killed_a), (Side::Defender, &r.killed_d)]
@@ -482,12 +506,14 @@ fn evaluate(
         .map(|real| (real, summary.moon_chance.mean()));
 
     let mut repaired = Vec::new();
+    let mut rebuild_given_loss = Vec::new();
     if let Some(rep) = &bj.repaired {
         let rep: BTreeMap<u16, u64> = unit_map(rep)
             .map_err(|e| e.to_string())?
             .into_iter()
             .collect();
-        for (unit, _) in side_unit_counts(&prep, Side::Defender) {
+        let mut rng = Rng::new(mix64(seed ^ 0x0052_4542_5549_4c44));
+        for (unit, (_, cost)) in side_unit_counts(&prep, Side::Defender) {
             if !(400..500).contains(&unit) {
                 continue;
             }
@@ -507,7 +533,11 @@ fn evaluate(
                         .sum()
                 })
                 .collect();
-            repaired.push(Cmp::new(&Dist::new(sim), real, 1.0));
+            repaired.push(Cmp::new(&Dist::new(sim), real, cost));
+            let given: Vec<f64> = (0..opts.runs)
+                .map(|_| rebuilt(lost, &opts.rules.universe, &mut rng) as f64)
+                .collect();
+            rebuild_given_loss.push((lost, Cmp::new(&Dist::new(given), real, cost)));
         }
     }
 
@@ -545,8 +575,10 @@ fn evaluate(
         round_kills,
         reach,
         rounds_unreached,
+        kills_unreached,
         moon,
         repaired,
+        rebuild_given_loss,
         loot_without_win,
         score,
     })
@@ -676,6 +708,18 @@ fn headline(rs: &[&BattleResult]) -> [f64; 15] {
         .flat_map(|r| &r.round_kills)
         .map(|c| &c.cmp)
         .collect();
+    // Real rounds no run reached score 0 (6 numbers each), as in the per-battle score, and
+    // their real kill entries count as misses: a variant that ends battles too early must
+    // not look better for it.
+    let rounds_missed: usize = rs.iter().map(|r| r.rounds_unreached * 6).sum();
+    let kills_missed: usize = rs.iter().map(|r| r.kills_unreached.len()).sum();
+    let with_misses = |sum: f64, n: usize, missed: usize| {
+        if n + missed == 0 {
+            f64::NAN
+        } else {
+            sum / (n + missed) as f64
+        }
+    };
     [
         mean(rs.iter().map(|r| r.modal_ok as u8 as f64)),
         mean(rs.iter().map(|r| r.p_winner)),
@@ -689,11 +733,19 @@ fn headline(rs: &[&BattleResult]) -> [f64; 15] {
         mean(losses.iter().map(|c| c.pct)),
         weighted_err(&losses),
         mean(rounds.iter().map(|c| c.cmp.rel_err())),
-        mean(rounds.iter().map(|c| c.cmp.p)),
+        with_misses(
+            rounds.iter().map(|c| c.cmp.p).sum(),
+            rounds.len(),
+            rounds_missed,
+        ),
         mean(rs.iter().map(|r| r.score)),
-        kills.len() as f64,
-        mean(kills.iter().map(|c| c.p)),
-        mean(kills.iter().map(|c| c.in_band as u8 as f64)),
+        (kills.len() + kills_missed) as f64,
+        with_misses(kills.iter().map(|c| c.p).sum(), kills.len(), kills_missed),
+        with_misses(
+            kills.iter().filter(|c| c.in_band).count() as f64,
+            kills.len(),
+            kills_missed,
+        ),
     ]
 }
 
@@ -774,6 +826,15 @@ fn print_seed_summary(per_seed: &[Vec<BattleResult>]) {
         }
         println!();
     }
+    let unreached: Vec<usize> = per_seed
+        .iter()
+        .map(|res| res.iter().map(|r| r.rounds_unreached).sum())
+        .collect();
+    if unreached.iter().any(|&u| u > 0) {
+        println!(
+            "real rounds never reached by any run, per seed: {unreached:?} (scored as misses)"
+        );
+    }
 }
 
 /// Per-round losses by unit type, fight stratum: when each type dies, not just how many.
@@ -783,22 +844,36 @@ fn print_round_kills(results: &[BattleResult]) {
         .filter(|r| r.stratum == Stratum::Fight)
         .collect();
     let cmps: Vec<&RoundCmp> = fights.iter().flat_map(|r| &r.round_kills).collect();
-    if cmps.is_empty() {
+    let missed: Vec<usize> = fights
+        .iter()
+        .flat_map(|r| r.kills_unreached.iter().copied())
+        .collect();
+    if cmps.is_empty() && missed.is_empty() {
         return;
     }
     println!();
-    println!("per-round losses by type, fight stratum (runs that reached the round): n | mean two-sided p | in 5-95% band | mean percentile | value-weighted error; reach = mean share of runs reaching the round");
+    println!("per-round losses by type, fight stratum (runs that reached the round): n | mean two-sided p | in 5-95% band | mean percentile | value-weighted error; reach = mean share of runs reaching the round. Real losses in a round no run reached count in n, p (as 0) and the band (as out)");
     println!(
         "{:<6} {:>4} {:>8} {:>8} {:>8} {:>9} {:>7}",
         "round", "n", "p", "cov90", "pct", "w-err", "reach"
     );
-    let max_round = cmps.iter().map(|c| c.round).max().unwrap_or(0);
+    let max_round = cmps
+        .iter()
+        .map(|c| c.round)
+        .chain(missed.iter().copied())
+        .max()
+        .unwrap_or(0);
     let row = |label: String, sel: &dyn Fn(usize) -> bool| {
         let v: Vec<&Cmp> = cmps
             .iter()
             .filter(|c| sel(c.round))
             .map(|c| &c.cmp)
             .collect();
+        let m = missed.iter().filter(|&&r| sel(r)).count();
+        let n = (v.len() + m).max(1) as f64;
+        let (p_sum, band) = v
+            .iter()
+            .fold((0.0, 0usize), |(p, b), c| (p + c.p, b + c.in_band as usize));
         let reach = mean(
             fights
                 .iter()
@@ -809,9 +884,9 @@ fn print_round_kills(results: &[BattleResult]) {
         println!(
             "{:<6} {:>4} {:>8} {:>8} {:>8} {:>9} {:>7}",
             label,
-            v.len(),
-            num(mean(v.iter().map(|c| c.p))),
-            pct(mean(v.iter().map(|c| c.in_band as u8 as f64))),
+            v.len() + m,
+            num(p_sum / n),
+            pct(band as f64 / n),
             num(mean(v.iter().map(|c| c.pct))),
             pct(weighted_err(&v)),
             pct(reach)
@@ -872,11 +947,11 @@ fn print_rounds(results: &[BattleResult]) {
         .map(|r| r.rounds_unreached)
         .sum();
     if unreached > 0 {
-        println!("(real rounds never reached by any run: {unreached})");
+        println!("(real rounds never reached by any run: {unreached}. This table leaves them out; the headline rnd-p and the score count each of their numbers as p 0)");
     }
 }
 
-fn print_post(results: &[BattleResult]) {
+fn print_post(results: &[BattleResult], rules: &Rules) {
     println!();
     let moons: Vec<(f64, f64)> = results.iter().filter_map(|r| r.moon).collect();
     let exact = moons
@@ -890,12 +965,41 @@ fn print_post(results: &[BattleResult]) {
     );
     let rep: Vec<&Cmp> = results.iter().flat_map(|r| &r.repaired).collect();
     println!(
-        "defenses rebuilt: n={}, value-weighted error {}, in 5-95% band {}, mean two-sided p {}",
+        "defenses rebuilt: n={}, value-weighted (by unit cost) error {}, in 5-95% band {}, mean two-sided p {}",
         rep.len(),
         pct(weighted_err(&rep)),
         pct(mean(rep.iter().map(|c| c.in_band as u8 as f64))),
         num(mean(rep.iter().map(|c| c.p)))
     );
+    let below = rules.universe.repair_per_unit_below;
+    for (label, sel) in [
+        (
+            format!("lost < {below}"),
+            &(|l: u64| l < below) as &dyn Fn(u64) -> bool,
+        ),
+        (format!("lost >= {below}"), &|l: u64| l >= below),
+    ] {
+        let given: Vec<(u64, &Cmp)> = results
+            .iter()
+            .flat_map(|r| &r.rebuild_given_loss)
+            .filter(|(l, _)| sel(*l))
+            .map(|(l, c)| (*l, c))
+            .collect();
+        let cmps: Vec<&Cmp> = given.iter().map(|(_, c)| *c).collect();
+        // Above the rule's 80% ceiling: a sign of an Engineer (section 4). Only meaningful
+        // for large losses, where one unit is a small share.
+        let high = given
+            .iter()
+            .filter(|(l, c)| *l >= below && c.real > 0.8 * *l as f64)
+            .count();
+        println!(
+            "  rebuild rule given the real losses, {label}: n={}, mean two-sided p {}, in 5-95% band {}, mean percentile {}, rebuilt above 80% {high}",
+            cmps.len(),
+            num(mean(cmps.iter().map(|c| c.p))),
+            pct(mean(cmps.iter().map(|c| c.in_band as u8 as f64))),
+            num(mean(cmps.iter().map(|c| c.pct))),
+        );
+    }
     let lost: Vec<&Cmp> = results
         .iter()
         .filter(|r| r.stratum == Stratum::Fight)
@@ -1064,7 +1168,7 @@ fn main() -> ExitCode {
     print_headline(results);
     print_rounds(results);
     print_round_kills(results);
-    print_post(results);
+    print_post(results, &opts.rules);
     if per_seed.len() > 1 {
         print_seed_summary(&per_seed);
     }
