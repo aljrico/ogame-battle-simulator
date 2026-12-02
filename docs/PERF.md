@@ -10,6 +10,7 @@ This file holds aggregates only: no fixture contents, no unit counts from real b
 cargo run --release --bin validate -- fixtures/battles --runs 1000          # seed 1 by default
 cargo run --release --bin validate -- fixtures/battles --runs 1000 --detail <id-prefix>   # one battle, round by round
 cargo run --release --bin validate -- fixtures/battles --runs 1000 --seeds 5   # adds mean ± sd across seeds 1..5
+cargo run --release --bin validate -- fixtures/battles --runs 1000 --teacher   # adds teacher-forced rounds (stage 4)
 ```
 
 The corpus is `fixtures/battles/*.json` (99 anonymized real battles, gitignored). Each battle runs 1000 times with seed `mix(seed, hash(id))`, so the output is identical from run to run. Open rules can be switched from the command line (`--bounce`, `--explosion`, `--shield-step`, `--rf-living`, `--integer-stats`, `--instant`, `--rf S:T=N`, `--repair-below N`) to compare variants, and `--only` restricts the corpus. `--seeds K` replays the corpus with K consecutive seeds and prints the headline as mean ± sd: the sd is Monte Carlo noise only (the 14 fights stay 14 independent reports). `validate` exits 1 if no battle is selected or any selected battle fails to evaluate.
@@ -59,9 +60,11 @@ The scenarios in `src/scenarios.rs` are synthetic, shaped like the corpus, and n
 | small | 460 vs 212 | cargo and bomber raid on light defenses, 1–2 rounds | ~2,000 |
 | mid | 5,700 vs 10,252 | mixed fleet vs fleet plus defenses, 5 rounds | ~48,600 |
 | huge | 100,000 vs 100,000 | cruisers, battleships, battlecruisers and destroyers vs fighters, battleships and defenses, 3–4 rounds | ~574,000 |
+| fodder (stage 4) | 53,020 vs 360,000 | heavy ships and a few deathstars vs solar satellites, crawlers, rocket launchers and light lasers, 5 rounds. Shaped like the corpus fights that dominate its run time: 1.8% of shots roll for an explosion (13% in `huge`), 36% for rapid fire | ~1,420,000 |
 
 - `single/<name>`: one simulation on one thread, scratch buffers reused. This is the Monte Carlo inner loop.
-- `parallel/<name>`: `mc::run` over a batch (20,000 / 2,000 / 1,000 runs) with Rayon on every core. Throughput is in simulations per second.
+- `parallel/<name>`: `mc::run` over a batch (20,000 / 2,000 / 1,000 / 240 runs) with Rayon on every core. Throughput is in simulations per second.
+- **Parallel efficiency** (stage 4): total cycles of a batch on every core over its cycles on one thread (`/usr/bin/time -l`, `obs --scenario fodder --runs 96` with and without `--serial`). 1.0 means no cost for running in parallel; above 1, the cores slow each other down (memory bandwidth, shared caches).
 - `prepare/huge`: building the per-battle tables, paid once per battle.
 
 **Machine:** Apple M4 Pro, 8 performance and 4 efficiency cores (16 MB L2 per performance cluster), macOS 27.0.1, rustc 1.100.1. **Caveat for stage 1:** the machine was shared with heavy unrelated work (load average 16 to 127 during the measurements), so single-thread times vary about ±15% and parallel ones more. Each number below is the best of several runs, with the contended value beside it. Re-measure on a quiet machine before comparing small differences, and interleave A/B runs when you do.
@@ -400,3 +403,144 @@ Cycles per process (`obs --serial`, min of 5): small 4.45 → 4.53 ×10⁸ (+1.7
 - **Shield steps.** Settle whether reports floor the absorbed total per round, per hit or not at all. That decides whether fractional leftovers matter. Stage 1's probe-fleet evidence for integer shields predates this rule, and should be re-checked with `--integer-stats off --shield-step on`.
 - **Rebuild cutoff.** The per-unit rule fits fewer than 10 losses; the cutoff of 10 itself needs reports with 5–15 losses of one type.
 - The stage 1 and 2 accuracy ideas still stand, led by per-unit effective stats in the fixtures.
+
+---
+
+## Stage 4 — Fable 5.2 review
+
+**Commits:** `006522b` (instant shot margin, strict JSON, `--seed`), `e99453f` (outcome-hash test, README), `9844b07` (fodder scenario and benchmarks), `5d63441` (unit array allocated once), `f7fe5ff` (16-byte units), `d476a37` (`validate --teacher`), `d7163de` (RULES: classic-engine variants, fast draw), plus this log. Measured 2026-12-02 on the same machine, shared again (load average 4–17).
+
+An external review made 11 suggestions and shipped prototypes for most of them. Each claim was re-run here before anything was accepted: both instant-calculation counterexamples, the three input typos, the page-reclaim and layout numbers, the select kernel on the new layout, the teacher-forced numbers and the classic-engine variants all reproduced. Where the review measured on the stage 3 layout, the numbers below are re-measured on the stage 4 one. **No accepted change alters a corpus outcome:** the `validate --seeds 5 --per-battle` output is byte-identical to stage 3, and so is the output under `--shield-step off`, `--integer-stats off`, `--bounce current` and `--explosion hull`.
+
+**Speed method.** As in stage 3: per-process cycles from `/usr/bin/time -l`, min of 3 interleaved trials. The serial workloads are those of stage 3 (`obs --serial`: small 20,000 runs, mid 400, huge 60) plus fodder 24. The parallel ones run on all 12 cores: `validate --runs 500` over the corpus, fodder ×96 and huge ×240. Cycles stay stable under load for serial runs; for parallel runs they also include the cores slowing each other down, which is the effect being measured.
+
+### Verdicts
+
+| # | Suggestion | Verdict | Evidence |
+|---|---|---|---|
+| 1 | Instant calculation awards impossible wipes | **Accepted** | Reproduced: 600 probes against 100 plasma turrets at +100% and 60 probes against 10 gauss cannons were instant defender wins; with the rule off, 2,000 runs are 100% draws (514.8 of 600 and 52.0 of 60 lost on average). The guard asked for one shot per weak unit; maximalcode's `instant.rs` (read at the cited commit) asks for 10⁴, the same constant as the strength ratio. Restored, per weak type and for the whole side. The tightest instant battle in the corpus has 23,671 shots per weak unit, so all 16 stay instant and the corpus output is unchanged. Side effect: small "obvious" wipes such as 1,000 battleships against one probe are now simulated instead (same answer, a little slower). The margin was never there since stage 1, not lost in stage 3 |
+| 2 | Typos give confident wrong answers | **Accepted** | Reproduced all three. `"unit"` for `"units"` gave an empty fleet, an unknown `techPct` key gave 0% tech, and `--seed banana` ran seed 1. Fleets now reject unknown fields, need `units` (`{}` for an empty side), and take `techPct` with exactly 109/110/111 or not at all (then 0%). `obs` exits 2 on a bad `--seed`. All 198 corpus fleets have all three keys and `units`; 69 have an empty map |
+| 3 | Shrink `Unit` for memory-bound parallel runs | **Accepted, exact variant** | See *16-byte units* below. Corpus at 12 threads −15.6% cycles against the 24-byte layout, single thread −0.2% to −3.8% |
+| 4 | Allocate the unit array at its final size | **Accepted** | Reproduced: at 12 threads, `validate --runs 500` page reclaims 848k → 15k and cycles −5.3%; fodder ×96 −6.0%; huge ×240 −2.6%; serial within ±0.3%. Stage 3 rejected thread-local simulators because `huge` showed no reclaim change; the corpus does |
+| 5 | Select-based shot kernel | **Rejected** (re-measured) | Ported to the 16-byte layout, bit-identical outcomes. Cycles against the branchy kernel: mid −17.8%, huge −1.8%, but small +33%, fodder +24% and the corpus at 12 threads +45%. Keeping the dead-target test as a branch: mid −5.9%, huge +6.5%, fodder +35%, corpus +48%. The reviewer saw the corpus regress too (+7–11% on the old layout); on the new one it is worse. It wins only where explosion rolls are common, which is not where the corpus spends its time |
+| 6 | Benchmarks don't look like the corpus | **Accepted** | New `fodder` scenario (table above): 413,020 units, twice `huge`, 1.8% explosion rolls against 0.4–1.5% in the four heaviest corpus fights and 13% in `huge`. Added as `single/fodder`, `parallel/fodder` and to the outcome-hash test. It ranks #3 and #5 the way the corpus does, which `huge` didn't |
+| 7 | Teacher-forced rounds | **Accepted** (opt-in `--teacher`) | Reproduced the reviewer's numbers exactly (table below). Off by default, so the headline stays comparable across stages |
+| 8 | Locate missing per-type bonuses from exact rounds | **Diagnostic accepted, overrides deferred** | `--teacher` lists the side-rounds where no rapid fire is possible: from round 2 on, 20 of 20 match the hit count and 15 of 20 the strength, and the 5 misses (+0.9% to +5.4%) are the per-ship bonuses of RULES §2. Per-type weapon, shield and armour overrides on `Fleet` are deferred: fitting them to the corpus and then scoring on it is circular, and the fix that matters (per-unit stats in the fixtures) still needs the raw reports |
+| 9 | Classic-engine details against the corpus | **Accepted as documentation; no switch** | Re-ran the reviewer's variant build (outputs identical to its files) and read ogame-opensource `battle.cpp` @70b0adb, which confirms the classic rules it describes. Fight stratum, 5 seeds: current rules loss-p 0.927, cov90 97.7%, rnd-p 0.527, score 0.838. Whole-percent explosion probability 0.929, 98.7%, 0.527, 0.838. Classic explosion (shield 0, ≤ 70%, whole percent) 0.915, 95.2%, 0.532, 0.839. Truncated step loss: rnd-p 0.521, round-1 absorbed in band 82.1% → 75.0%. Absorbed floored per hit: rnd-p 0.528, a tie. Full classic shot: 0.913, 95.2%, 0.523, 0.831. RULES now records these, says fractional step leftovers fit better, and lists the classic fast draw under Known gaps. The whole-percent switch wasn't added: its gain is one loss entry |
+| 10 | Rebuild percentage 61–79 instead of 60–80 | **Deferred** | 30 of 31 single-percent types lie in 61–79, which uniform 60–80 gives about a 5% chance. But the reviewer's own check of spread 9 given the real losses is worse (in band 92.3% → 84.6%, p 0.547 → 0.505). Weak evidence both ways; 60–80 stays until more reports arrive |
+| 11 | No gate for "outcomes identical" | **Accepted** | `tests/outcome_hash.rs` hashes every outcome (winner, rounds, kills, rebuilds, per-round numbers and per-round kills) of the four scenarios plus a fractional-shield probe battle, a mixed-tech ACS battle and an instant battle, under the default rules and three open-rule variants: 28 pinned hashes, 0.6 s in a debug build, in CI. A mutation test confirmed it fires: rounding the step count instead of flooring it changed 6 of the 20 hashes pinned at the time. The mixed-tech battle was added because at a uniform +200% every shield step equals the damage, so the scenarios alone couldn't see a step bug. README no longer calls the corpus public |
+
+### 16-byte units (#3)
+
+The stage 1 f32 trial rejected compact units on single-thread evidence at 100k units. The review showed that on all cores the corpus is memory-bound. A unit is now an `f64` hull and one `u32`: group × 128 + shield steps lost (0–100). The shield is read from a per-group table of max × (100 − k) / 100. Without shield steps the shield goes to a parallel `f64` array instead; `fire`, `shot`, `reset` and `compact` are monomorphized on the rule.
+
+This is the exact option: the rule in RULES §3.4 is stated in whole steps, and the table holds the correctly rounded value. The old running subtraction drifted by an ulp (16196.999999999998 for 16197). In the mixed-tech pinned battle that changes absorbed totals in the last bit and nothing else: winners, kills and hits are identical over 20 runs in both float modes. Two of the 28 hashes were bumped for it. Corpus output: byte-identical.
+
+Cycles, min of 3 interleaved, against the 24-byte layout (with #4 in both):
+
+| Layout | small | mid | huge | fodder | corpus ×500, 12 threads | fodder ×96, 12 threads | huge ×240, 12 threads |
+|---|---|---|---|---|---|---|---|
+| 24 B (`f64` shield, `u32` group) | 457 M | 690 M | 1,164 M | 790 M | 70.8 G | 4.88 G | 5.61 G |
+| **16 B, group and steps in one index (kept)** | −0.2% | −1.8% | −3.1% | −3.8% | **−15.6%** | −16.6% | −7.5% |
+| 16 B, `f32` shield (the review's, inexact) | +2.5% | −1.0% | −2.0% | −3.6% | −16.8% | −17.1% | −7.0% |
+| 16 B, separate group and `u8` steps, table index group × 101 | +5.3% | +6.5% | +3.4% | +3.6% | −13.7% | −12.3% | −0.3% |
+| same, index group × 128 (a shift) and an integer step update | +3.2% | +3.6% | +1.9% | +1.5% | −14.7% | −13.1% | −2.8% |
+| same, `steps == 0` read without the table (a branch) | +30% | +18% | +8% | +8% | – | – | – |
+| 16 B, `f64` shield, group derived from the index | +9.8% | +7.8% | +7.6% | +3.8% | – | – | – |
+| 12 B, packed (16 B kept + `repr(packed(4))`) | +4.2% | +2.8% | +2.5% | +2.4% | −4.5% more | −5.6% more | −1.1% more |
+
+(Rows from different sessions are each against their own interleaved 24 B or 16 B baseline; the 12 B row is against the kept 16 B layout.) The f32 shield was within about 1% of the kept layout on all cores and slower on one thread, so the exact layout wins. Splitting group and steps into two fields costs an extra add and multiply on the path to every shield read, which is what the single-index encoding removes. Deriving the group from the index (a branch-free count over group starts) keeps the stage 3 outcomes bit for bit, but costs more than the memory it saves. The 12-byte packed unit is another 4.5% on the corpus at 12 threads, but 2.4–4.2% slower on one thread, which is what WASM uses; deferred until there is a WASM benchmark.
+
+### Accuracy
+
+`validate fixtures/battles --runs 1000 --seeds 5`, default rules. Identical to stage 3, byte for byte:
+
+| stratum (5 seeds) | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| all (99) | 99.0% | 99.0% | 98.4% | 0.936±0.001 | 98.0±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.977 | 0.679 | 90.7% |
+| fight (14) | 92.9% | 92.9% | 88.4±0.2% | 0.927±0.002 | 97.7±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.838±0.000 | 0.679±0.002 | 90.7±0.4% |
+
+New, `--teacher` (fight stratum, seed 1; rounds 2 and later, n = 50 side-rounds per stat). Each cell: mean relative error | value-weighted error | in 5–95% band | mean p:
+
+| rounds 2+ | strength | hits |
+|---|---|---|
+| free-running (the per-round table) | 72% in band, p 0.43 | 78% in band, p 0.44 |
+| teacher-forced | 3.5% \| 0.2% \| 74.0% \| 0.589 | 1.4% \| 0.1% \| 94.0% \| 0.754 |
+
+Hits, which depend on composition and rapid fire only, are well calibrated once the drift is removed: 94% in a 90% band. Strength stays at 74% because of the per-ship bonuses: every certain side-round that misses its strength (5 of 20) misses upward by 0.9–5.4%, and none misses its hit count. This is the cleanest evidence yet that the remaining round-log error is missing data, not mechanics.
+
+### Speed
+
+Stage 3 engine (`9844b07`, which only adds the fodder scenario and the instant margin, neither in the hot loop) against stage 4 (`d476a37`), interleaved, load 10–17.
+
+Cycles per process, min of 3:
+
+| Workload | Stage 3 | Stage 4 | Change |
+|---|---|---|---|
+| small ×20,000, 1 thread | 459 M | 455 M | −0.7% |
+| mid ×400, 1 thread | 689 M | 677 M | −1.8% |
+| huge ×60, 1 thread | 1,166 M | 1,130 M | −3.2% |
+| fodder ×24, 1 thread | 788 M | 759 M | −3.6% |
+| fodder ×96, 12 threads | 5.11 G, 0.18 s | 4.07 G, 0.13 s | **−20.4%** |
+| huge ×240, 12 threads | 5.74 G, 0.19 s | 5.19 G, 0.17 s | −9.7% |
+| corpus `validate --runs 500`, 12 threads | 74.7 G, 2.57 s | 58.1 G, 1.96 s | **−22.3%** |
+
+**Parallel efficiency** (cycles on 12 threads over cycles on 1 for the same runs; 1.0 is free): fodder ×96 1.65 → 1.34, huge ×240 1.24 → 1.15. Wall-clock speedup on 12 cores: fodder 4.4× → 6.0×, huge 6.2× → 6.8×.
+
+**Full corpus at 12 threads:** `validate --runs 1000` takes 5.12 s and 147 G cycles at stage 3, 3.92 s and 118 G at stage 4 (min of 3 interleaved, −23% wall, −20% cycles). With `--seeds 5`: 26.4 s → 21.0 s.
+
+`cargo bench`, criterion medians, 2 interleaved rounds (best, worst in brackets):
+
+| Benchmark | Stage 3 engine | Stage 4 | Change |
+|---|---|---|---|
+| single/small | 5.64 µs [5.64] · 177k sims/s | 5.65 µs [5.67] · 177k sims/s | same (cycles −0.7%) |
+| single/mid | 438 µs [443] · 2,283 sims/s | 432 µs [437] · 2,317 sims/s | −1.5% |
+| single/huge (100k vs 100k) | 4.96 ms [4.98] · 202 sims/s | 4.81 ms [4.81] · 208 sims/s | −3.0% |
+| single/fodder (new) | 8.35 ms [8.39] · 120 sims/s | 8.12 ms [8.12] · 123 sims/s | −2.8% |
+| parallel/small (20,000 runs) | 16.0 ms [16.0] · 1.25M sims/s | 16.0 ms [16.1] · 1.25M sims/s | same |
+| parallel/mid (2,000) | 112 ms [116] · 17.8k sims/s | 110 ms [112] · 18.2k sims/s | −2.3% |
+| parallel/huge (1,000) | 801 ms [820] · 1,248 sims/s | 715 ms [719] · 1,399 sims/s | **−10.8%** |
+| parallel/huge/100 | 83.5 ms [84.4] · 1,198 sims/s | 73.8 ms [74.2] · 1,355 sims/s | **−11.6%** |
+| parallel/fodder (240, new) | 454 ms [458] · 529 sims/s | 357 ms [357] · 673 sims/s | **−21.4%** |
+| prepare/huge | 898 ns [901] | 1,178 ns [1,189] | +280 ns once per battle (the shield tables) |
+
+The two rounds agree within 1–2% on every row despite load 13–15. Single-thread criterion and per-process cycles agree. The parallel rows now show what stages 2 and 3 couldn't resolve: on all cores, huge runs 11% faster and fodder 21% faster.
+
+### Tried and rejected
+
+| Change | Result | Why rejected |
+|---|---|---|
+| Select-based shot kernel (#5), on the 16-byte layout | mid −17.8%, huge −1.8%, small +33%, fodder +24%, corpus at 12 threads +45% | Loses where the corpus spends its time |
+| Same, dead-target test kept as a branch | mid −5.9%, huge +6.5%, fodder +35%, corpus +48% | Same |
+| f32 shield, 16 bytes (#3, reviewer's) | within 1% of the kept layout on all cores, up to 2.7% slower on one thread | Inexact, and not faster |
+| Separate group and `u8` steps fields | +1.5% to +3.6% on one thread | Extra arithmetic before every shield read |
+| Group derived from the unit index (16 bytes, outcomes bit-identical to stage 3) | +3.8% to +9.8% on one thread | Counting group starts costs more than the memory saved |
+| Reading the full shield without the table when no step is lost | +8% to +30% | A mispredicted branch per hit |
+| 12-byte packed units | −4.5% more on the corpus at 12 threads, +2.4% to +4.2% on one thread | Deferred until a WASM benchmark decides the trade |
+| Whole-percent explosion probability switch (#9) | one loss entry | Not worth a switch |
+| Rebuild spread 9 (#10) | reviewer: in band 92.3% → 84.6% given real losses | Worse on the reviewer's own check |
+
+### Next ideas
+
+- **A WASM benchmark.** The browser runs one thread, so single-thread cycles are the number that matters there. It decides the 12-byte layout.
+- **Per-unit effective stats in the fixtures**, still the top accuracy item. `--teacher` now shows it is what's left in the round logs: hits calibrate at 94%, strength misses only upward on accounts with per-ship bonuses.
+- **Integer hull.** With integer stats and shield steps every hull is a multiple of 1/100; a fixed-point `u32` or `i64` hull would make the explosion test integer and the unit smaller still. It needs a separate path for float stats.
+- **Fodder memory traffic.** Parallel efficiency on fodder is still 1.34: a dead-unit bitmap or per-type compaction during the round would cut the bytes each shot touches.
+
+---
+
+## Summary across stages
+
+Accuracy is the fight stratum (14 real fights), `validate --runs 1000`, seed 1 for stage 1, mean of 5 seeds after. Speed rows come from different sessions on a shared machine, so compare within a row with care; the interleaved comparisons in each stage are the reliable ones.
+
+| | Stage 1 (baseline) | Stage 2 (GPT-6.2-astra) | Stage 3 (Gemini 4 Neon) | Stage 4 (Fable 5.2) |
+|---|---|---|---|---|
+| score | 0.837 | 0.837±0.001 | 0.838±0.000 | 0.838±0.000 |
+| loss-p, cov90 | 0.928, 98.1% | 0.928, 98.1% | 0.927, 97.7% | 0.927, 97.7% |
+| rnd-p | 0.520 | 0.521 | 0.527 | 0.527 |
+| round-1 absorbed in band, p | 64.3%, 0.477 | 64.3%, 0.477 | 82.1%, 0.571 | 82.1%, 0.571 |
+| rounds 2+ hits in band (teacher-forced) | – | – | – | 94.0% (new metric) |
+| single/huge, criterion | 5.14 ms | 5.35 ms (5.60 for stage 1 code, same session) | 4.96 ms | 4.81 ms (4.96 for the stage 3 engine, same session) |
+| huge ×60, 1 thread, cycles | – | 1.215 G (measured in stage 3) | 1.162 G | 1.130 G |
+| corpus `validate --runs 1000`, 12 threads | 3.7 s quiet, 10.6 s contended | – | 5.12 s, 147 G cycles (re-measured in stage 4) | 3.92 s, 118 G cycles |
+| what changed | engine, harness, benchmarks | correctness, per-round kills, multi-seed | shield steps, instant guard, compaction | instant margin, strict input, outcome-hash gate, 16-byte units |

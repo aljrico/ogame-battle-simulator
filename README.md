@@ -15,7 +15,7 @@ A fast, correctness-first combat simulator for [OGame](https://ogame.org), writt
 # Simulate a battle 1000 times and print the outcome distribution
 cargo run --release --bin obs -- battle.json --runs 1000 --seed 1
 
-# Built-in benchmark battles: small, mid, huge
+# Built-in benchmark battles: small, mid, huge, fodder
 cargo run --release --bin obs -- --scenario huge --runs 1000
 
 # Replay a corpus of real battle reports and measure accuracy
