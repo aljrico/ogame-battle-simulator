@@ -1,0 +1,150 @@
+# Rapid fire: [<attacker_id>] <target_id> = n
+#
+# After a shot at a target of type <target_id>, the attacker fires again with
+# probability (n - 1) / n (docs/RULES.md section 3.6). A pair that isn't listed
+# has no rapid fire (n = 1). Ids are the keys of data/units.toml.
+#
+# Sources (full URLs in data/units.toml [meta.sources]):
+#   fandom        each unit's page ("This ship against others" / "Others against this ship" and the infobox),
+#                 plus /wiki/Rapid_Fire. Read via Wayback snapshots from 2025-07 to 2026-05.
+#   maximalcode   combat-types/src/entities.rs @ 387dc02 (2026-08-31)
+#   alaingilbert  pkg/ogame/*.go @ 325667f (2025-06-26)
+#   ogamex        app/GameObjects/*.php @ 79a71bc (2026-11-30). Tertiary only: several of its entries are stale.
+#
+# Every entry below agrees in fandom and maximalcode, and in alaingilbert unless
+# a comment says otherwise. Disagreements are in the comments.
+#
+# REJECTED: https://gameforge.com/en-GB/games/ogame-rapidfire.html ("OGame Rapidfire
+# Table 2026"). It's on Gameforge's domain, but it contradicts game data and every
+# other source. It gives deathstar vs probe 500 (real: 1250), deathstar vs light fighter 250
+# (real: 200), destroyer vs light fighter 10 (no other source lists this), cruiser vs
+# probe 3 (real: 5), pathfinder vs crawler 10 (real: 5), and no bomber rapid fire vs
+# gauss or plasma. Treat it as a marketing page, not game data.
+#
+# ogamex lists no rapid fire for any defense (so it has no ion cannon vs reaper 2).
+# Its values for the 7.0 ships are wrong; see [214], [218] and [219].
+
+[202] # Small Cargo
+210 = 5
+212 = 5
+217 = 5
+
+[203] # Large Cargo
+210 = 5
+212 = 5
+217 = 5
+
+[204] # Light Fighter
+210 = 5
+212 = 5
+217 = 5
+
+[205] # Heavy Fighter
+202 = 3
+210 = 5
+212 = 5
+217 = 5
+
+[206] # Cruiser
+204 = 6
+210 = 5
+212 = 5
+217 = 5
+401 = 10
+
+[207] # Battleship
+210 = 5
+212 = 5
+217 = 5
+219 = 5   # fandom (Battleship and Pathfinder pages), maximalcode, alaingilbert. Missing in ogamex.
+
+[208] # Colony Ship
+210 = 5
+212 = 5
+217 = 5
+
+[209] # Recycler
+210 = 5
+212 = 5
+217 = 5
+
+[210] # Espionage Probe: no rapid fire
+
+[211] # Bomber
+210 = 5
+212 = 5
+217 = 5
+401 = 20
+402 = 20
+403 = 10
+404 = 5   # fandom (Bomber page and the Rapid_Fire table), maximalcode, ogamex. alaingilbert and gameforge.com have none.
+405 = 10
+406 = 5   # Same sources as 404. fandom's Plasma_Turret page also says "Bomber is the only ship with rapid fire against the Plasma Turret".
+
+[212] # Solar Satellite: no rapid fire
+
+[213] # Destroyer
+210 = 5
+212 = 5
+215 = 2
+217 = 5
+402 = 10
+
+[214] # Deathstar: the full list. No rapid fire against 214, 406, 407 or 408.
+202 = 250
+203 = 250
+204 = 200
+205 = 100
+206 = 33
+207 = 30
+208 = 250
+209 = 250
+210 = 1250  # ogamex: 250
+211 = 25
+212 = 1250  # ogamex: 250
+213 = 5
+215 = 15
+217 = 1250  # ogamex: 250
+218 = 10    # The fandom Deathstar page's body lists Reaper x30 and Pathfinder x10 (swapped). Its infobox, the
+219 = 30    # Reaper and Pathfinder pages, the Rapid_Fire table, maximalcode, alaingilbert and ogamex all give 218 = 10, 219 = 30.
+401 = 200
+402 = 200
+403 = 100
+404 = 50
+405 = 100
+
+[215] # Battlecruiser
+202 = 3
+203 = 3
+205 = 4
+206 = 4
+207 = 7
+210 = 5
+212 = 5
+217 = 5
+
+[217] # Crawler: no rapid fire
+
+[218] # Reaper
+207 = 7
+210 = 5
+211 = 4
+212 = 5
+213 = 3
+217 = 5
+# alaingilbert also lists 215 = 7 (Reaper vs Battlecruiser). Its own Battlecruiser file doesn't list the Reaper
+# as an attacker, and fandom (Reaper page, Rapid_Fire table) and maximalcode both omit it. Left out.
+# ogamex has 202 = 3, 203 = 3, 204 = 4 and 205 = 3 instead of 207, 211 and 213. Wrong.
+
+[219] # Pathfinder
+204 = 3
+205 = 2
+206 = 3
+210 = 5
+212 = 5
+217 = 5
+# ogamex has 202 = 3 instead of 204, 205 and 206. Wrong.
+
+# Defenses. Only the ion cannon has rapid fire.
+[405] # Ion Cannon
+218 = 2   # fandom (Ion_Cannon and Reaper pages), maximalcode, alaingilbert. Missing in ogamex.

@@ -1,0 +1,363 @@
+# Base unit stats for every OGame combat unit, keyed by technology id.
+#
+# Fields
+#   name                  English in-game name
+#   cost                  build cost per unit (metal, crystal, deuterium)
+#   structural_integrity  SI. Combat hull = SI / 10 (docs/RULES.md section 1)
+#   shield, weapon        base shield power and weapon power
+#   cargo                 base cargo capacity
+#   speed                 base speed, before drive research
+#   fuel                  base deuterium consumption (ships only)
+#   drive                 base drive, plus any drive upgrade the unit gets
+#   sources               keys into [meta.sources] that confirm this unit. Each source covers only some
+#                         fields: see what [meta.sources] says each one checks. No source contradicts a value
+#                         without a comment saying so.
+#
+# Drive research adds, per level, a share of the *base* speed: combustion +10%,
+# impulse +20%, hyperspace +30%. When a ship upgrades its drive, the new base
+# speed replaces the old one, and the new drive's research level applies.
+#
+# Every value was checked against at least two sources (see [meta.sources] and
+# docs/RULES.md section 7). The one exception is marked NOT cross-checked.
+# Where sources disagree, both values are in a comment and the more
+# authoritative one is used.
+#
+# The espionage probe's weapon and shield are floats (0.01). Every other value is an
+# integer. Read the stat fields as f64.
+
+[meta]
+retrieved = "2026-12-02"
+game_version_note = "Values match game data captured from v7.1 to v11.15.8 and a 2026 OGame.de report (see the in-game and ogmem sources)."
+
+[meta.sources]
+ingame-fleetdispatch = "https://github.com/alaingilbert/ogame/blob/325667f573cc9fd257ecff10d7f2de77c9e212a5/samples/v11.15.8/en/fleetdispatch_acs.html (in-game page captured from the game server, v11.15.8: `shipsData` gives baseCargoCapacity, baseFuelCapacity, and speed and fuel after research. Checks cargo, base speed and drive family, and fuel up to a 0.5 factor)"
+ingame-combat-reports = "https://github.com/alaingilbert/ogame/tree/325667f573cc9fd257ecff10d7f2de77c9e212a5/samples (in-game combat report JSON, unversioned/combat_reports_msg_*.html and v7.1/en/combat_report_attacked.html: per-unit armor, weapon and shield with tech %, so base = value / (1 + pct/100). Checks SI, shield and weapon for 202-213, 215, 401 and 402)"
+ogmem-report = "https://ogmem.com/show/1557113 (a real 2026 OGame.de battle report with all 23 defender types: the 'units lost' totals, the per-resource debris (exactly 30% of ship cost) and the per-round firepower all reproduce exactly from these values. Checks total cost and weapon for every unit except 214, and the per-resource cost split for ships)"
+fandom = "https://ogame.fandom.com/wiki/Ships (live site blocks automated fetches with HTTP 402. Read via Wayback snapshots from 2025-07 to 2026-05 of each unit page, of /wiki/Ships, and of /wiki/Rapid_Fire)"
+maximalcode = "https://github.com/maximalcode/ogame-combat-sim/blob/387dc02cc3006848a920f6d325b3cce8f3ad4dc4/combat-types/src/entities.rs (2026-08-31. It says it was cross-checked against TrashSim)"
+alaingilbert = "https://github.com/alaingilbert/ogame/tree/325667f573cc9fd257ecff10d7f2de77c9e212a5/pkg/ogame (2025-06-26. The per-unit .go files and the drive rules in baseShip.go)"
+ogamex = "https://github.com/lanedirt/OGameX/tree/79a71bc17a585db4cc293bc6edaea1e6cfdb4030/app/GameObjects (2026-11-30. An open-source OGame clone, used only as a tertiary check: several of its values are stale, see the comments)"
+
+# ---------------------------------------------------------------- ships
+
+[202]
+name = "Small Cargo"
+cost = { metal = 2000, crystal = 2000, deuterium = 0 }
+structural_integrity = 4000
+shield = 10
+weapon = 5
+cargo = 5000
+speed = 5000
+fuel = 10
+drive = "combustion; at Impulse Drive 5 switches to impulse with base speed 10000 and fuel 20"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[203]
+name = "Large Cargo"
+cost = { metal = 6000, crystal = 6000, deuterium = 0 }
+structural_integrity = 12000
+shield = 25
+weapon = 5
+cargo = 25000
+speed = 7500
+fuel = 50
+drive = "combustion; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's Large_Cargo_Ship infobox swaps the labels ("Base Speed 25000, Cargo 7500"). Its /wiki/Ships table has them the right way round.
+
+[204]
+name = "Light Fighter"
+cost = { metal = 3000, crystal = 1000, deuterium = 0 }
+structural_integrity = 4000
+shield = 10
+weapon = 50
+cargo = 50
+speed = 12500
+fuel = 20
+drive = "combustion; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's Light_Fighter infobox swaps speed and cargo (50 / 12500). Its /wiki/Ships table is correct.
+
+[205]
+name = "Heavy Fighter"
+cost = { metal = 6000, crystal = 4000, deuterium = 0 }
+structural_integrity = 10000
+shield = 25
+weapon = 150
+cargo = 100
+speed = 10000
+fuel = 75
+drive = "impulse; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's Heavy_Fighter infobox swaps speed and cargo (100 / 10000). Its /wiki/Ships table is correct.
+
+[206]
+name = "Cruiser"
+cost = { metal = 20000, crystal = 7000, deuterium = 2000 }
+structural_integrity = 27000
+shield = 50
+weapon = 400
+cargo = 800
+speed = 15000
+fuel = 300
+drive = "impulse; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's Cruiser infobox swaps speed and cargo (800 / 15000). Its /wiki/Ships table is correct.
+
+[207]
+name = "Battleship"
+cost = { metal = 45000, crystal = 15000, deuterium = 0 }
+structural_integrity = 60000
+shield = 200
+weapon = 1000
+cargo = 1500
+speed = 10000
+fuel = 500
+drive = "hyperspace; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's Battleship infobox shows "Base Speed 1500, Cargo 10000" (labels swapped). Its /wiki/Ships table is correct.
+
+[208]
+name = "Colony Ship"
+cost = { metal = 10000, crystal = 20000, deuterium = 10000 }
+structural_integrity = 30000
+shield = 100
+weapon = 50
+cargo = 7500
+speed = 2500
+fuel = 1000
+drive = "impulse; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert"]
+# ogamex has fuel = 100. The in-game page (500 after a 0.5 factor), fandom, maximalcode and alaingilbert all give 1000.
+
+[209]
+name = "Recycler"
+cost = { metal = 10000, crystal = 6000, deuterium = 2000 }
+structural_integrity = 16000
+shield = 10
+weapon = 1
+cargo = 20000
+speed = 2000
+fuel = 300
+drive = "combustion; at Impulse Drive 17 switches to impulse with base speed 4000 (fuel 600); at Hyperspace Drive 15 switches to hyperspace with base speed 6000 (fuel 900)"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# Upgrade thresholds (Impulse 17, Hyperspace 15): fandom, alaingilbert, ogamex. Upgraded base speeds 4000 and 6000: alaingilbert, ogamex.
+# Upgraded fuel 600 and 900: alaingilbert only (x2 and x3). NOT cross-checked.
+
+[210]
+name = "Espionage Probe"
+cost = { metal = 0, crystal = 1000, deuterium = 0 }
+structural_integrity = 1000
+shield = 0.01
+weapon = 0.01
+cargo = 0
+speed = 100000000
+fuel = 1
+drive = "combustion; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# shield and weapon: the in-game tooltip shows 0, and maximalcode and ogamex use 0. But real combat reports give
+#   shield 0.015 at +50% and weapon 0.016 at +60%, so the base is 0.01. fandom's /wiki/Ships and an alaingilbert comment agree.
+#   0.01 matters for the bounce rule. Per-shot damage is floored (see docs/RULES.md section 7), so a probe deals 0 at these tech levels.
+# cargo: in-game baseCargoCapacity = 0, but baseFuelCapacity = 5. fandom, alaingilbert and gameforge.com give 5
+#   (that's the fuel tank, or a universe with probe cargo enabled). maximalcode and ogamex use 0. We use the in-game 0.
+
+[211]
+name = "Bomber"
+cost = { metal = 50000, crystal = 25000, deuterium = 15000 }
+structural_integrity = 75000
+shield = 500
+weapon = 1000
+cargo = 500
+speed = 4000
+fuel = 700
+drive = "impulse; at Hyperspace Drive 8 switches to hyperspace with base speed 5000 (fuel unchanged)"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# The upgrade (Hyperspace 8, base 5000) is in fandom, alaingilbert and ogamex. alaingilbert keeps fuel unchanged.
+# fandom's Bomber infobox shows "Base Speed 500, Cargo 4000 (5000)" (labels swapped).
+
+[212]
+name = "Solar Satellite"
+cost = { metal = 0, crystal = 2000, deuterium = 500 }
+structural_integrity = 2000
+shield = 1
+weapon = 1
+cargo = 0
+speed = 0
+fuel = 0
+drive = "none (cannot fly)"
+sources = ["ingame-combat-reports", "ogmem-report", "fandom", "maximalcode", "alaingilbert"]
+# ogamex has weapon = 0 and fuel = 1. Real combat reports show weapon 1.
+
+[213]
+name = "Destroyer"
+cost = { metal = 60000, crystal = 50000, deuterium = 15000 }
+structural_integrity = 110000
+shield = 500
+weapon = 2000
+cargo = 2000
+speed = 5000
+fuel = 1000
+drive = "hyperspace; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's Destroyer infobox swaps speed and cargo (2000 / 5000). Its /wiki/Ships table is correct.
+
+[214]
+name = "Deathstar"
+cost = { metal = 5000000, crystal = 4000000, deuterium = 1000000 }
+structural_integrity = 9000000
+shield = 50000
+weapon = 200000
+cargo = 1000000
+speed = 100
+fuel = 1
+drive = "hyperspace; no upgrade"
+sources = ["ingame-fleetdispatch", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# Not in any captured combat report. SI, shield and weapon rest on fandom, maximalcode, alaingilbert and ogamex, which all agree.
+
+[215]
+name = "Battlecruiser"
+cost = { metal = 30000, crystal = 40000, deuterium = 15000 }
+structural_integrity = 70000
+shield = 400
+weapon = 700
+cargo = 750
+speed = 10000
+fuel = 250
+drive = "hyperspace; no upgrade"
+sources = ["ingame-combat-reports", "ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom has no archived Battlecruiser page. Its /wiki/Ships table is the fandom source here.
+
+[217]
+name = "Crawler"
+cost = { metal = 2000, crystal = 2000, deuterium = 1000 }
+structural_integrity = 4000
+shield = 1
+weapon = 1
+cargo = 0
+speed = 0
+fuel = 0
+drive = "none (cannot fly; Combustion Drive 4 is only a build requirement)"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# The in-game fleetdispatch page shows fuelConsumption 1 for crawlers. That's consistent with base 0 plus the game's minimum of 1. Irrelevant, since speed is 0.
+
+[218]
+name = "Reaper"
+cost = { metal = 85000, crystal = 55000, deuterium = 20000 }
+structural_integrity = 140000
+shield = 700
+weapon = 2800
+cargo = 10000
+speed = 7000
+fuel = 1100
+drive = "hyperspace; no upgrade"
+sources = ["ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's /wiki/Ships table has cargo 7000 and fuel 900. fandom's own Reaper page, the in-game page (cargo 10000,
+#   fuel 550 after a 0.5 factor), maximalcode, alaingilbert and ogamex all give 10000 and 1100.
+# Weapon 2800: the ogmem report has 250,000 attacking reapers dealing exactly 9520 (= 2800 x 3.4) per shot.
+
+[219]
+name = "Pathfinder"
+cost = { metal = 8000, crystal = 15000, deuterium = 8000 }
+structural_integrity = 23000
+shield = 100
+weapon = 200
+cargo = 10000
+speed = 12000
+fuel = 300
+drive = "hyperspace; no upgrade"
+sources = ["ingame-fleetdispatch", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+# fandom's /wiki/Ships table has cargo 12000 and speed 10000. fandom's own Pathfinder page and the in-game page (cargo 10000,
+#   speed 12000 at Hyperspace Drive 0) give 10000 and 12000.
+
+# ---------------------------------------------------------------- defenses
+# Defenses carry no cargo and never move: cargo = 0, speed = 0, and there is no fuel field.
+
+[401]
+name = "Rocket Launcher"
+cost = { metal = 2000, crystal = 0, deuterium = 0 }
+structural_integrity = 2000
+shield = 20
+weapon = 80
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ingame-combat-reports", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[402]
+name = "Light Laser"
+cost = { metal = 1500, crystal = 500, deuterium = 0 }
+structural_integrity = 2000
+shield = 25
+weapon = 100
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ingame-combat-reports", "ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[403]
+name = "Heavy Laser"
+cost = { metal = 6000, crystal = 2000, deuterium = 0 }
+structural_integrity = 8000
+shield = 100
+weapon = 250
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[404]
+name = "Gauss Cannon"
+cost = { metal = 20000, crystal = 15000, deuterium = 2000 }
+structural_integrity = 35000
+shield = 200
+weapon = 1100
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[405]
+name = "Ion Cannon"
+cost = { metal = 5000, crystal = 3000, deuterium = 0 }
+structural_integrity = 8000
+shield = 500
+weapon = 150
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert"]
+# ogamex has cost 2000 metal / 6000 crystal. That was the cost before v7: fandom says "Since version 7, the Ion Cannon costs
+#   5.000 Metal and 3.000 Crystal". The ogmem report only checks the 8000 total, which both splits share.
+
+[406]
+name = "Plasma Turret"
+cost = { metal = 50000, crystal = 50000, deuterium = 30000 }
+structural_integrity = 100000
+shield = 300
+weapon = 3000
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[407]
+name = "Small Shield Dome"
+cost = { metal = 10000, crystal = 10000, deuterium = 0 }
+structural_integrity = 20000
+shield = 2000
+weapon = 1
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]
+
+[408]
+name = "Large Shield Dome"
+cost = { metal = 50000, crystal = 50000, deuterium = 0 }
+structural_integrity = 100000
+shield = 10000
+weapon = 1
+cargo = 0
+speed = 0
+drive = "none"
+sources = ["ogmem-report", "fandom", "maximalcode", "alaingilbert", "ogamex"]

@@ -62,3 +62,37 @@ Each unit has three base stats: **structural integrity** (SI), **shield** and **
 | General's Light Fighter vs Deathstar instant kill | Sources disagree (1/1,000 vs 1/10,000). Not implemented. |
 | ACS (several attackers or defenders) | Planned after v1 |
 | Interplanetary missiles | Out of scope for v1 |
+
+## 7. Data provenance
+
+`data/units.toml` (25 units) and `data/rapidfire.toml` (84 entries) were compiled on 2026-12-02. Every value was checked against at least two of the sources below, with one exception: the recycler's upgraded fuel (600 and 900) comes from a single source. Full URLs and pinned commits are in `[meta.sources]`. Confidence is *documented*. Nothing is *verified* yet, because none of these battles is in our own corpus.
+
+**Sources, most authoritative first:**
+
+1. **Game output.** In-game pages captured by `alaingilbert/ogame` in `samples/`: the fleet dispatch `shipsData` (v11.15.8) and the combat report JSON (v7.1 and unversioned), which give per-unit armour, weapon and shield with tech %. Also a real 2026 OGame.de report on ogmem.com with all 23 defender types. Its losses, debris and per-round firepower reproduce exactly from our values.
+2. **Community wiki.** ogame.fandom.com unit pages, plus `/wiki/Ships` and `/wiki/Rapid_Fire`. The live site returns HTTP 402 to automated clients, so we read Wayback snapshots from 2025-07 to 2026-05.
+3. **Maintained simulators and libraries.** `maximalcode/ogame-combat-sim` (2026-08, which says it was cross-checked against TrashSim), `alaingilbert/ogame` (2025-06), and `lanedirt/OGameX` (2026-11). OGameX is tertiary because several of its values are stale. TrashSim itself didn't resolve, so we couldn't check it directly.
+
+**Rejected:** gameforge.com/en-GB/games/ogame-rapidfire.html. It's on Gameforge's domain, but it contradicts the game. For example, it gives the deathstar 500 against probes (the real value is 1250), the destroyer 10 against light fighters (no other source has this) and the cruiser 3 against probes (the real value is 5).
+
+**Disagreements and how we resolved them:**
+
+| Value | Chosen | Other value(s) | Why |
+|---|---|---|---|
+| Probe (210) shield and weapon | 0.01 | 0 (tooltip, maximalcode, OGameX) | Real combat reports show 0.015 and 0.016 at +50% and +60%. Matters for the bounce rule. |
+| Probe (210) cargo | 0 | 5 (fandom, alaingilbert, gameforge.com) | In-game `baseCargoCapacity` is 0. The 5 is its `baseFuelCapacity`, or a universe with probe cargo enabled. |
+| Bomber → gauss 404 and plasma 406 | 5 and 5 | none (alaingilbert, gameforge.com) | fandom (two pages and the RF table), maximalcode and OGameX agree on 5. Not checked in game. |
+| Reaper → battlecruiser 215 | none | 7 (alaingilbert) | alaingilbert contradicts itself: its battlecruiser file doesn't list the reaper. fandom and maximalcode omit it. |
+| Deathstar → reaper and pathfinder | 10 and 30 | 30 and 10 (body of fandom's Deathstar page) | That page's own infobox, the unit pages, the RF table and every simulator give 10 and 30. |
+| Deathstar → probe, satellite, crawler | 1250 | 250 (OGameX) | Every other source has 1250. |
+| Reaper and pathfinder rapid fire, battleship → pathfinder, ion → reaper | as in the table | different or missing (OGameX) | OGameX is wrong on the 7.0 ships and has no defense rapid fire at all. |
+| Ion cannon (405) cost | 5000 metal, 3000 crystal | 2000 metal, 6000 crystal (OGameX) | fandom: "since version 7". The 8000 total is confirmed by the real report. |
+| Reaper (218) cargo and fuel | 10000 and 1100 | 7000 and 900 (fandom `/wiki/Ships` table) | The in-game page, fandom's Reaper page and all the simulators agree. |
+| Pathfinder (219) cargo and speed | 10000 and 12000 | 12000 and 10000 (fandom `/wiki/Ships` table) | The in-game page and fandom's Pathfinder page agree. |
+| Colony ship (208) fuel; satellite (212) weapon | 1000; 1 | 100; 0 (OGameX) | The in-game data and every other source agree. |
+
+Several fandom infoboxes (large cargo, light fighter, heavy fighter, cruiser, battleship, bomber, destroyer, colony ship, recycler, probe, deathstar) swap the "Base Speed" and "Cargo Capacity" labels. The numbers are right, only the labels are wrong, and fandom's `/wiki/Ships` table has them the right way round.
+
+**Not verified against game output:** the deathstar's structural integrity, shield and weapon, because it isn't in any captured report. Also the structural integrity and shield of 217, 218, 219 and 403–408, and the per-resource cost split of defenses. All of these agree across fandom and at least two simulators. The rapid fire table isn't checked against game output at all: it rests on fandom plus the simulators.
+
+**A side finding for section 3.9 (rounding).** The real report's per-round firepower only reproduces exactly when each shot's damage is **floored to an integer** after the tech bonus. At +160%, a weapon of 1 does 2 damage, not 2.6, and a probe does 0. That held in two rounds, to the unit. *documented, one report*.
