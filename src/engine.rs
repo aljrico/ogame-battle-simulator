@@ -310,8 +310,8 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
     // every shot that doesn't bounce off the type lands on one unit of it, round after round.
     // If the hull damage that leaves over `max_rounds` can't push it into explosion range (or
     // to zero), no unit of that type can die and "the weaker side loses everything" is
-    // impossible. Each type also needs `count` landed shots from shooters that don't bounce
-    // off it.
+    // impossible. Each type also needs `ratio × count` shots over the battle from shooters
+    // that don't bounce off it.
     let rounds = rules.max_rounds as u64;
     let hurts = |s: &Group, w: &Group| s.damage > 0.0 && s.damage >= w.bounce_below;
     let reachable = weak.iter().all(|w| {
@@ -322,7 +322,12 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
         }
         let hull_left = w.hull - (concentrated - w.shield).max(0.0) * rounds as f64;
         let destroyable = hull_left <= 0.0 || hull_left < w.explode_below_hull;
-        destroyable && shooters.saturating_mul(rounds) >= w.count
+        // The shot margin (maximalcode's `WIPE_CERTAINTY_MARGIN`, the same 10^4 as the strength
+        // ratio): with random targeting, shots pile up on some units and miss others, so
+        // "one shot per unit" isn't enough to wipe a side. 100 plasma turrets fire 6 shots per
+        // probe at 600 probes over 6 rounds, yet every simulated run ends in a draw, with
+        // about 14% of the probes alive on average.
+        destroyable && (shooters.saturating_mul(rounds) as f64) >= ratio * w.count as f64
     });
     let armed: u64 = strong
         .iter()
@@ -343,7 +348,7 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
         * rules.max_rounds as f64;
     let min_strong_hull = strong.iter().map(|s| s.hull).fold(f64::INFINITY, f64::min);
     let harmless = weak_damage < (1.0 - rules.explode_below) * min_strong_hull;
-    let enough_shots = armed.saturating_mul(rounds) >= weak_units;
+    let enough_shots = (armed.saturating_mul(rounds) as f64) >= ratio * weak_units as f64;
     (reachable && harmless && enough_shots).then_some(winner)
 }
 

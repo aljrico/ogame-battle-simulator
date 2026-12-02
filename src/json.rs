@@ -1,6 +1,11 @@
 //! The JSON battle format (feature `json`). It is the format of `fixtures/battles/*.json`
 //! (written by `tools/anonymize.py`); a hand-written battle only needs `attackers` and
 //! `defenders`. The result fields are optional and only the accuracy harness reads them.
+//!
+//! Fleets are read strictly, because a typo there would otherwise give a confident wrong
+//! answer: an unknown field (`"unit"` for `"units"`) is an error, a fleet must have `units`
+//! (an empty map is an empty planet), and `techPct`, if present, must give exactly "109",
+//! "110" and "111". Leaving `techPct` out means 0% on all three.
 
 use std::collections::BTreeMap;
 
@@ -10,14 +15,14 @@ use crate::engine::Winner;
 use crate::model::{Battle, Fleet, Tech};
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FleetJson {
     #[serde(default)]
     pub class: Option<u8>,
-    /// Resolved tech percentages keyed "109", "110", "111".
+    /// Resolved tech percentages keyed "109", "110", "111". Absent means 0% on all three.
     #[serde(rename = "techPct", default)]
-    pub tech_pct: BTreeMap<String, f64>,
-    /// Unit id (as a string) to count.
-    #[serde(default)]
+    pub tech_pct: Option<BTreeMap<String, f64>>,
+    /// Unit id (as a string) to count. Required; empty for a side with no units.
     pub units: BTreeMap<String, u64>,
 }
 
@@ -84,11 +89,13 @@ pub struct BattleJson {
     pub round_log: Option<Vec<RoundJson>>,
 }
 
-/// A JSON parse error, or a unit id that isn't a number.
+/// A JSON parse error, a unit id that isn't a number, or a `techPct` map without exactly
+/// the keys "109", "110" and "111".
 #[derive(Debug)]
 pub enum JsonError {
     Parse(serde_json::Error),
     BadUnitId(String),
+    BadTechKeys(Vec<String>),
 }
 
 impl std::fmt::Display for JsonError {
@@ -96,6 +103,10 @@ impl std::fmt::Display for JsonError {
         match self {
             JsonError::Parse(e) => write!(f, "invalid battle JSON: {e}"),
             JsonError::BadUnitId(s) => write!(f, "unit id {s:?} is not a number"),
+            JsonError::BadTechKeys(k) => write!(
+                f,
+                "techPct must have exactly the keys \"109\", \"110\" and \"111\", got {k:?}"
+            ),
         }
     }
 }
@@ -115,10 +126,19 @@ pub fn unit_map(m: &BTreeMap<String, u64>) -> Result<Vec<(u16, u64)>, JsonError>
 
 impl FleetJson {
     pub fn to_fleet(&self) -> Result<Fleet, JsonError> {
-        let pct = |k: &str| self.tech_pct.get(k).copied().unwrap_or(0.0);
+        let tech = match &self.tech_pct {
+            None => Tech::default(),
+            Some(m) => {
+                let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+                if keys != ["109", "110", "111"] {
+                    return Err(JsonError::BadTechKeys(m.keys().cloned().collect()));
+                }
+                Tech::new(m["109"], m["110"], m["111"])
+            }
+        };
         Ok(Fleet {
             class: self.class,
-            tech: Tech::new(pct("109"), pct("110"), pct("111")),
+            tech,
             units: unit_map(&self.units)?,
         })
     }
@@ -152,5 +172,52 @@ impl BattleJson {
             "none" | "draw" => Some(Winner::Draw),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn battle(attacker: &str) -> Result<Battle, JsonError> {
+        let s = format!(r#"{{"attackers": [{attacker}], "defenders": [{{"units": {{}}}}]}}"#);
+        BattleJson::parse(&s)?.battle()
+    }
+
+    #[test]
+    fn reads_fleets_with_and_without_tech() {
+        let b = battle(r#"{"techPct": {"109": 210, "110": 200, "111": 0}, "units": {"206": 5}}"#)
+            .unwrap();
+        assert_eq!(b.attackers[0].tech, Tech::new(210.0, 200.0, 0.0));
+        assert_eq!(b.attackers[0].units, vec![(206, 5)]);
+        let b = battle(r#"{"units": {"206": 5}}"#).unwrap();
+        assert_eq!(b.attackers[0].tech, Tech::default());
+        assert!(b.defenders[0].units.is_empty());
+    }
+
+    #[test]
+    fn rejects_typos_instead_of_guessing() {
+        // "unit" for "units" used to give an empty fleet and a confident wrong answer.
+        assert!(matches!(
+            battle(r#"{"unit": {"206": 5}}"#),
+            Err(JsonError::Parse(_))
+        ));
+        assert!(matches!(battle(r#"{}"#), Err(JsonError::Parse(_))));
+        // Unknown or missing tech keys used to become 0%.
+        for tech in [
+            r#"{"weapon": 200, "110": 200, "111": 200}"#,
+            r#"{"109": 200, "110": 200}"#,
+            r#"{"109": 200, "110": 200, "111": 200, "lf": 7}"#,
+        ] {
+            let f = format!(r#"{{"techPct": {tech}, "units": {{"206": 5}}}}"#);
+            assert!(
+                matches!(battle(&f), Err(JsonError::BadTechKeys(_))),
+                "{tech}"
+            );
+        }
+        assert!(matches!(
+            battle(r#"{"units": {"cruiser": 5}}"#),
+            Err(JsonError::BadUnitId(_))
+        ));
     }
 }

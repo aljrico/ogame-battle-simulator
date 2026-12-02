@@ -58,7 +58,13 @@ fn main() -> ExitCode {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--runs" | "-n" => runs = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-            "--seed" | "-s" => seed = args.next().and_then(|v| v.parse().ok()).unwrap_or(1),
+            "--seed" | "-s" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(s) => seed = s,
+                None => {
+                    eprintln!("--seed must be an unsigned integer");
+                    return ExitCode::from(2);
+                }
+            },
             "--serial" => serial = true,
             "--scenario" => scenario = args.next(),
             "-h" | "--help" => {

@@ -219,8 +219,8 @@ fn shield_step_variant_loses_whole_percent_steps() {
 
 #[test]
 fn instant_calculation_for_overwhelming_strength() {
-    // Section 3.8: 1000 battleships against one probe is decided without rounds.
-    let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(210, 1)]));
+    // Section 3.8: 2000 battleships against one probe is decided without rounds.
+    let b = battle(fleet(0.0, &[(207, 2000)]), fleet(0.0, &[(210, 1)]));
     let p = prep(&b);
     assert_eq!(p.instant(), Some(Winner::Attacker));
     let o = simulate(&p, 1);
@@ -229,6 +229,34 @@ fn instant_calculation_for_overwhelming_strength() {
     assert_eq!(o.winner, Winner::Attacker);
     assert_eq!(o.lost_value(&p, Side::Attacker), 0.0);
     assert_eq!(o.lost_value(&p, Side::Defender), 1000.0);
+    // 1000 battleships fire 6000 shots in six rounds, under the shot margin of 10^4 per
+    // weak unit, so the battle is simulated (and still won).
+    let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(210, 1)]));
+    assert_eq!(prep(&b).instant(), None);
+}
+
+#[test]
+fn no_instant_win_without_the_shot_margin() {
+    // Section 3.8: 100 plasma turrets out-gun 600 probes 10^4 to 1 and can fire 600 shots in
+    // six rounds, one per probe. But targets are random, so some probes are never hit: the
+    // simulation gives a draw in every run.
+    for (probes, def) in [(600, (406, 100)), (60, (404, 10))] {
+        let b = battle(fleet(100.0, &[(210, probes)]), fleet(100.0, &[def]));
+        let p = prep(&b);
+        assert_eq!(p.instant(), None, "{probes} probes vs {def:?}");
+        let rules = Rules {
+            instant_ratio: None,
+            ..Rules::default()
+        };
+        let p = Prepared::new(&b, &rules).unwrap();
+        let s = Summary::new(&p, &mc::run(&p, 200, 1));
+        assert_eq!(s.draws, 1.0, "{probes} probes vs {def:?}");
+    }
+    // A stock dome against battleships: 1667 × 6 shots clear 10^4 × 1, 1666 × 6 don't.
+    let b = battle(fleet(0.0, &[(207, 1667)]), fleet(0.0, &[(408, 1)]));
+    assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
+    let b = battle(fleet(0.0, &[(207, 1666)]), fleet(0.0, &[(408, 1)]));
+    assert_eq!(prep(&b).instant(), None);
 }
 
 #[test]
@@ -473,8 +501,8 @@ fn no_instant_win_when_no_shot_can_reach_the_hull() {
     assert_eq!(p.instant(), None);
     let o = simulate(&p, 1);
     assert_eq!((o.winner, o.rounds), (Winner::Draw, 6));
-    // One more battleship breaks through, and the shortcut applies again.
-    let b = battle(fleet(0.0, &[(207, 11)]), fleet(0.0, &[(408, 1)]));
+    // Enough battleships to clear the shot margin break through, and the shortcut applies.
+    let b = battle(fleet(0.0, &[(207, 2000)]), fleet(0.0, &[(408, 1)]));
     assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
 }
 
@@ -488,9 +516,10 @@ fn no_instant_win_when_six_rounds_cannot_reach_explosion_range() {
     assert_eq!(p.instant(), None);
     let o = simulate(&p, 1);
     assert_eq!((o.winner, o.rounds), (Winner::Draw, 6));
-    // 11 battleships put 1000 a round on the hull: 6000 in six rounds reaches explosion range.
+    // 11 battleships put 1000 a round on the hull, so the dome can die, but 66 shots are far
+    // below the shot margin: the battle is simulated, not instant.
     let b = battle(fleet(0.0, &[(207, 11)]), fleet(0.0, &[(408, 1)]));
-    assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
+    assert_eq!(prep(&b).instant(), None);
 }
 
 #[test]
@@ -510,10 +539,10 @@ fn no_instant_win_when_too_few_shooters_can_hurt_a_type() {
 
 #[test]
 fn instant_guard_uses_rapid_fire_overrides() {
-    // 1000 battleships against one light fighter is instant: 50 damage × 6 rounds can't push
+    // 2000 battleships against one light fighter is instant: 50 damage × 6 rounds can't push
     // a battleship (hull 6000) below 70%. With a rapid fire of 10 against battleships it
     // could (50 × 10 × 6 = 3000 > 1800), so the shortcut must be declined.
-    let b = battle(fleet(0.0, &[(207, 1000)]), fleet(0.0, &[(204, 1)]));
+    let b = battle(fleet(0.0, &[(207, 2000)]), fleet(0.0, &[(204, 1)]));
     assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
     let rules = Rules {
         rapidfire_overrides: vec![(204, 207, 10)],
