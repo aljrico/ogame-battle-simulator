@@ -43,8 +43,11 @@ impl Fleet {
         }
     }
 
+    /// Total units, saturating at `u64::MAX`.
     pub fn unit_count(&self) -> u64 {
-        self.units.iter().map(|&(_, n)| n).sum()
+        self.units
+            .iter()
+            .fold(0u64, |t, &(_, n)| t.saturating_add(n))
     }
 }
 

@@ -3,7 +3,7 @@
 use ogame_battle_simulator::mc::{self, Summary};
 use ogame_battle_simulator::{
     simulate, Battle, ExplosionCheck, Fleet, Outcome, Prepared, Rng, Rules, Side, Simulator, Tech,
-    Winner,
+    Universe, Winner,
 };
 
 fn fleet(pct: f64, units: &[(u16, u64)]) -> Fleet {
@@ -272,6 +272,52 @@ fn debris_and_moon_chance() {
 }
 
 #[test]
+fn debris_is_exact_at_moon_chance_boundaries() {
+    // Section 4: 235 light fighters (3000 + 1000) and a battleship (45,000 + 15,000) cost
+    // exactly 1,000,000; at 70% that is 700,000 debris and a 7% moon chance. Applying 0.7
+    // per group in floating point sums to 699,999.9999999999 and a 6% chance.
+    let b = battle(
+        fleet(0.0, &[(214, 10)]),
+        fleet(0.0, &[(204, 235), (207, 1)]),
+    );
+    let rules = Rules {
+        universe: Universe {
+            debris_ships: 0.7,
+            moon_cap_pct: 22,
+            ..Universe::default()
+        },
+        instant_ratio: None,
+        ..Rules::default()
+    };
+    let p = Prepared::new(&b, &rules).unwrap();
+    let o = Outcome {
+        winner: Winner::Attacker,
+        rounds: 1,
+        instant: false,
+        killed: vec![0, 235, 1],
+        repaired: vec![0; 3],
+        round_stats: Vec::new(),
+        round_killed: Vec::new(),
+    };
+    assert_eq!(o.debris(&p), [525_000.0, 175_000.0, 0.0]);
+    assert_eq!(o.moon_chance(&p), 7);
+    // Every whole-percent share, including those whose `share * 100` isn't whole in floating
+    // point (0.07, 0.29, 0.57...), gives exactly pct / 100 of the 1,000,000.
+    for pct in 1..=100u32 {
+        let rules = Rules {
+            universe: Universe {
+                debris_ships: pct as f64 / 100.0,
+                ..rules.universe.clone()
+            },
+            ..rules.clone()
+        };
+        let p = Prepared::new(&b, &rules).unwrap();
+        let total: f64 = o.debris(&p).iter().sum();
+        assert_eq!(total, (pct * 10_000) as f64, "{pct}%");
+    }
+}
+
+#[test]
 fn tech_scaling_is_exact_at_whole_numbers() {
     // Section 2: 50 × (1 + 130/100) is 114.99999999999999 in floating point; the engine
     // must fire 115. Same boundary for shield (10 × 230 / 100 = 23) and hull
@@ -343,6 +389,58 @@ fn oversized_counts_are_an_error_not_a_wrap() {
 }
 
 #[test]
+fn invalid_inputs_are_errors_not_panics() {
+    let ok = battle(fleet(0.0, &[(204, 5)]), fleet(0.0, &[(401, 3)]));
+    let float_stats = Rules {
+        integer_stats: false,
+        ..Rules::default()
+    };
+    // Armour at -100% leaves no hull: with float stats the unit would start "alive" with hull
+    // 0 and break the unit array at the first compaction.
+    for (tech, rules) in [
+        (Tech::new(0.0, 0.0, -100.0), &float_stats),
+        (Tech::new(0.0, -150.0, 0.0), &Rules::default()),
+        (Tech::new(f64::NAN, 0.0, 0.0), &Rules::default()),
+        (Tech::new(0.0, 0.0, f64::INFINITY), &Rules::default()),
+    ] {
+        let b = battle(Fleet::new(tech, &[(204, 5)]), fleet(0.0, &[(401, 3)]));
+        assert!(Prepared::new(&b, rules).is_err(), "{tech:?}");
+    }
+    // -100% weapons or shields is a valid way to zero a stat.
+    let b = battle(
+        Fleet::new(Tech::new(-100.0, -100.0, 0.0), &[(204, 5)]),
+        fleet(0.0, &[(401, 3)]),
+    );
+    assert!(Prepared::new(&b, &Rules::default()).is_ok());
+    let bad_rules = [
+        Rules {
+            instant_ratio: Some(0.0),
+            ..Rules::default()
+        },
+        Rules {
+            instant_ratio: Some(f64::NAN),
+            ..Rules::default()
+        },
+        Rules {
+            explode_below: 1.5,
+            ..Rules::default()
+        },
+        Rules {
+            universe: Universe {
+                repair_pct: 120,
+                ..Universe::default()
+            },
+            ..Rules::default()
+        },
+    ];
+    for r in &bad_rules {
+        assert!(Prepared::new(&ok, r).is_err(), "{r:?}");
+    }
+    let big = Fleet::new(Tech::default(), &[(204, u64::MAX), (205, 1)]);
+    assert_eq!(big.unit_count(), u64::MAX);
+}
+
+#[test]
 fn no_instant_win_when_no_shot_can_reach_the_hull() {
     // Section 3.8: 10 stock battleships deal 10 × 1000 = 10,000 per round, exactly a stock
     // large shield dome's shield, so the dome never loses hull. The ratio (10,000 : 1) would
@@ -355,6 +453,36 @@ fn no_instant_win_when_no_shot_can_reach_the_hull() {
     // One more battleship breaks through, and the shortcut applies again.
     let b = battle(fleet(0.0, &[(207, 11)]), fleet(0.0, &[(408, 1)]));
     assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
+}
+
+#[test]
+fn no_instant_win_when_six_rounds_cannot_reach_explosion_range() {
+    // Section 3.8: 10 battleships and a heavy fighter put 10,150 per round on a stock large
+    // shield dome (shield 10,000, hull 10,000): 150 reaches the hull each round, 900 in six
+    // rounds, and the dome never drops below 70%, so it can't be destroyed.
+    let b = battle(fleet(0.0, &[(207, 10), (205, 1)]), fleet(0.0, &[(408, 1)]));
+    let p = prep(&b);
+    assert_eq!(p.instant(), None);
+    let o = simulate(&p, 1);
+    assert_eq!((o.winner, o.rounds), (Winner::Draw, 6));
+    // 11 battleships put 1000 a round on the hull: 6000 in six rounds reaches explosion range.
+    let b = battle(fleet(0.0, &[(207, 11)]), fleet(0.0, &[(408, 1)]));
+    assert_eq!(prep(&b).instant(), Some(Winner::Attacker));
+}
+
+#[test]
+fn no_instant_win_when_too_few_shooters_can_hurt_a_type() {
+    // 10 deathstars and 1000 colony ships against 100 large shield domes: the colony ships'
+    // 50 damage bounces off the domes (1% of 10,000 is 100), so only the deathstars' 60 shots
+    // in six rounds can land, and at least 40 domes survive.
+    let b = battle(
+        fleet(0.0, &[(214, 10), (208, 1000)]),
+        fleet(0.0, &[(408, 100)]),
+    );
+    let p = prep(&b);
+    assert_eq!(p.instant(), None);
+    let o = simulate(&p, 1);
+    assert_ne!(o.winner, Winner::Attacker);
 }
 
 #[test]

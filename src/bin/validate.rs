@@ -220,7 +220,14 @@ fn parse_args() -> Result<Opts, String> {
                 rules.instant_ratio = if v == "off" {
                     None
                 } else {
-                    Some(v.parse().map_err(|_| format!("bad --instant {v}"))?)
+                    match v.parse::<f64>() {
+                        Ok(r) if r.is_finite() && r >= 1.0 => Some(r),
+                        _ => {
+                            return Err(format!(
+                                "bad --instant {v} (a ratio of at least 1, or off)"
+                            ))
+                        }
+                    }
                 }
             }
             "--rf" => {

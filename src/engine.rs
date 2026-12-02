@@ -35,6 +35,8 @@ pub enum Error {
     UnknownUnit(u16),
     /// A side has more units than a `u64` (or, for the unit array, a `usize`) can count.
     TooManyUnits,
+    /// A technology percentage or rule setting outside its valid range.
+    InvalidInput(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -42,6 +44,7 @@ impl fmt::Display for Error {
         match self {
             Error::UnknownUnit(id) => write!(f, "unknown unit id {id}"),
             Error::TooManyUnits => write!(f, "too many units on one side"),
+            Error::InvalidInput(what) => write!(f, "invalid input: {what}"),
         }
     }
 }
@@ -91,6 +94,7 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn new(battle: &Battle, rules: &Rules) -> Result<Self, Error> {
+        check_rules(rules)?;
         let mut groups = Vec::new();
         let mut side_total = [0u64; 2];
         for (side, fleets) in [
@@ -121,6 +125,15 @@ impl Prepared {
                 // results exact: 50 × (1 + 130 / 100) is 114.99999999999999 in floating point
                 // and would floor to 114, while 50 × 230 / 100 is exactly 115.
                 let t = &fleet.tech;
+                // -100% zeroes a stat; anything lower, or not finite, has no meaning.
+                if [t.weapon, t.shield, t.armour]
+                    .iter()
+                    .any(|p| !p.is_finite() || *p < -100.0)
+                {
+                    return Err(Error::InvalidInput(
+                        "tech percentages must be finite and at least -100",
+                    ));
+                }
                 for (id, count) in units {
                     let s = data::unit(id).expect("checked above");
                     let weapon = s.weapon * (100.0 + t.weapon) / 100.0;
@@ -131,6 +144,10 @@ impl Prepared {
                     if rules.integer_stats {
                         shield = shield.floor();
                         hull = hull.floor().max(1.0);
+                    }
+                    // A unit with no hull would start alive and never die (tech is finite here).
+                    if hull <= 0.0 {
+                        return Err(Error::InvalidInput("armour leaves a unit with no hull"));
                     }
                     groups.push(Group {
                         side,
@@ -220,6 +237,28 @@ impl Prepared {
     }
 }
 
+/// Rule settings the engine can't run with: they would panic or invert a rule.
+fn check_rules(rules: &Rules) -> Result<(), Error> {
+    if rules
+        .instant_ratio
+        .is_some_and(|r| !r.is_finite() || r < 1.0)
+    {
+        return Err(Error::InvalidInput(
+            "instant_ratio must be finite and at least 1",
+        ));
+    }
+    if !(0.0..=1.0).contains(&rules.explode_below) {
+        return Err(Error::InvalidInput("explode_below must be within 0..=1"));
+    }
+    let u = &rules.universe;
+    if u.repair_pct > 100 || u.repair_spread_pct > 100 {
+        return Err(Error::InvalidInput(
+            "repair_pct and repair_spread_pct must be at most 100",
+        ));
+    }
+    Ok(())
+}
+
 fn side_strength(groups: &[Group]) -> f64 {
     groups.iter().map(|g| g.weapon * g.count as f64).sum()
 }
@@ -264,26 +303,33 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
     } else {
         return None;
     };
-    // Extra conditions (section 3.8), all conservative: the strong side's fire gets through
-    // every weak unit type's shield, it has enough armed units to aim at every weak unit,
-    // and the weak side cannot even bring one strong unit into explosion range in six rounds.
-    // "Gets through" means more than not bouncing: one round of the strong side's
-    // non-bouncing shots, all on one weak unit and without rapid fire, must exceed its
-    // shield, or no weak unit of that type can ever lose hull.
-    let gets_through = weak.iter().all(|w| {
-        let concentrated: f64 = strong
-            .iter()
-            .filter(|s| s.damage > 0.0 && s.damage >= w.bounce_below)
-            .map(|s| s.damage * s.count as f64)
-            .sum();
-        concentrated > w.shield
+    // Extra conditions (section 3.8), all conservative: every weak unit type can be destroyed
+    // at all, the strong side has enough shooters to reach every weak unit, and the weak side
+    // cannot even bring one strong unit into explosion range in six rounds.
+    // "Can be destroyed" is the most generous case for the strong side, without rapid fire:
+    // every shot that doesn't bounce off the type lands on one unit of it, round after round.
+    // If the hull damage that leaves over `max_rounds` can't push it into explosion range (or
+    // to zero), no unit of that type can die and "the weaker side loses everything" is
+    // impossible. Each type also needs `count` landed shots from shooters that don't bounce
+    // off it.
+    let rounds = rules.max_rounds as u64;
+    let hurts = |s: &Group, w: &Group| s.damage > 0.0 && s.damage >= w.bounce_below;
+    let reachable = weak.iter().all(|w| {
+        let (mut concentrated, mut shooters) = (0.0, 0u64);
+        for s in strong.iter().filter(|s| hurts(s, w)) {
+            concentrated += s.damage * s.count as f64;
+            shooters = shooters.saturating_add(s.count);
+        }
+        let hull_left = w.hull - (concentrated - w.shield).max(0.0) * rounds as f64;
+        let destroyable = hull_left <= 0.0 || hull_left < w.explode_below_hull;
+        destroyable && shooters.saturating_mul(rounds) >= w.count
     });
     let armed: u64 = strong
         .iter()
-        .filter(|s| s.damage > 0.0)
+        .filter(|s| weak.iter().any(|w| hurts(s, w)))
         .map(|s| s.count)
-        .sum();
-    let weak_units: u64 = weak.iter().map(|w| w.count).sum();
+        .fold(0, u64::saturating_add);
+    let weak_units: u64 = weak.iter().map(|w| w.count).fold(0, u64::saturating_add);
     let max_rf = weak
         .iter()
         .flat_map(|w| {
@@ -297,8 +343,8 @@ fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner>
         * rules.max_rounds as f64;
     let min_strong_hull = strong.iter().map(|s| s.hull).fold(f64::INFINITY, f64::min);
     let harmless = weak_damage < (1.0 - rules.explode_below) * min_strong_hull;
-    let enough_shots = armed.saturating_mul(rules.max_rounds as u64) >= weak_units;
-    (gets_through && harmless && enough_shots).then_some(winner)
+    let enough_shots = armed.saturating_mul(rounds) >= weak_units;
+    (reachable && harmless && enough_shots).then_some(winner)
 }
 
 /// What one side did in one round, as combat reports show it.
@@ -349,22 +395,39 @@ impl Outcome {
     }
 
     /// Debris field (metal, crystal, deuterium), section 4.
+    ///
+    /// Costs are summed first (whole numbers, exact in `f64` below 2^53) and the share is
+    /// applied once per resource. A whole-percent share is applied as `sum × pct / 100`, which
+    /// is exact: `0.7` itself isn't representable, and multiplying each group by it can land
+    /// just under a 100,000 boundary and cost a point of moon chance.
     pub fn debris(&self, prep: &Prepared) -> [f64; 3] {
         let u = &prep.rules.universe;
-        let mut d = [0.0; 3];
+        // Raw destroyed cost, [ships, defenses] × [metal, crystal, deuterium].
+        let mut raw = [[0.0; 3]; 2];
         for (g, &k) in prep.groups.iter().zip(&self.killed) {
-            let share = if g.is_defense {
-                u.debris_defense
-            } else {
-                u.debris_ships
-            };
-            if share <= 0.0 || k == 0 {
+            for (r, c) in raw[g.is_defense as usize].iter_mut().zip(g.cost) {
+                *r += k as f64 * c;
+            }
+        }
+        let mut d = [0.0; 3];
+        for (bucket, share) in raw.iter().zip([u.debris_ships, u.debris_defense]) {
+            if share <= 0.0 {
                 continue;
             }
-            d[0] += k as f64 * g.cost[0] * share;
-            d[1] += k as f64 * g.cost[1] * share;
+            // `0.57 * 100.0` is 56.99999999999999, so snap to the whole percent it means.
+            let pct = (share * 100.0).round();
+            let whole = (share * 100.0 - pct).abs() < 1e-9;
+            let apply = |x: f64| {
+                if whole {
+                    x * pct / 100.0
+                } else {
+                    x * share
+                }
+            };
+            d[0] += apply(bucket[0]);
+            d[1] += apply(bucket[1]);
             if u.debris_deuterium {
-                d[2] += k as f64 * g.cost[2] * share;
+                d[2] += apply(bucket[2]);
             }
         }
         d
