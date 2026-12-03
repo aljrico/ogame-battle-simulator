@@ -372,3 +372,144 @@ fn binomial_inversion_shortcut_keeps_p0() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// ln(f(k) / f(m)) on `lo..=hi` for Binomial(n, p), m = ⌊(n + 1) p⌋, summed step by step
+/// from the mode with f(i) / f(i − 1) = (n − i + 1) p / (i (1 − p)); normalized PMF out.
+fn binomial_window(n: u64, p: f64) -> (u64, u64, Vec<f64>) {
+    let nf = n as f64;
+    let m = ((nf + 1.0) * p).floor() as u64;
+    let sd = (nf * p * (1.0 - p)).sqrt();
+    let lo = (m as f64 - 40.0 * sd - 80.0).max(0.0) as u64;
+    let hi = ((m as f64 + 40.0 * sd + 80.0) as u64).min(n);
+    let (lo, hi) = (lo.min(m), hi.max(m));
+    let q = 1.0 - p;
+    let len = (hi - lo + 1) as usize;
+    let at = (m - lo) as usize;
+    let mut ln = vec![0.0f64; len];
+    for j in at + 1..len {
+        let i = (lo + j as u64) as f64;
+        ln[j] = ln[j - 1] + ((nf - i + 1.0) * p / (i * q)).ln();
+    }
+    for j in (0..at).rev() {
+        let i = (lo + j as u64 + 1) as f64;
+        ln[j] = ln[j + 1] - ((nf - i + 1.0) * p / (i * q)).ln();
+    }
+    let probs: Vec<f64> = ln.iter().map(|l| l.exp()).collect();
+    let total: f64 = probs.iter().sum();
+    (lo, m, probs.iter().map(|x| x / total).collect())
+}
+
+/// Stage 6 round 3 review: the rebuilt binomial (Bernoulli trials, BINV, BTRS with its
+/// product and logarithm acceptance forms) at 10^9 draws per case, on threads, against the
+/// exact PMF. Besides chi-square and the largest cell, it checks the regions that only one
+/// code path serves: the mass within 16 steps of the mode (BTRS's product form) and beyond it
+/// (the logarithm form), and both tails beyond 3 standard deviations. At 10^9 draws a cell of
+/// probability 0.1 has a standard deviation of 9.5e-6, so a 4e-5 per-draw error is 4σ.
+#[test]
+#[ignore = "slow: run with --release (several minutes on 8 threads)"]
+fn binomial_review_round_three_at_a_billion_draws() {
+    const THREADS: u64 = 8;
+    let cases: &[(u64, f64, u64)] = &[
+        // Bernoulli trials: n ≤ 48, and n ≤ 128 below a mean of 10, both sides of the flip.
+        (48, 0.3, 400_000_000),
+        (48, 0.97, 400_000_000),
+        (128, 0.07, 200_000_000),
+        (128, 0.93, 200_000_000),
+        // BINV: n 129, mean just below 10; and a huge n.
+        (129, 0.0775, 1_000_000_000),
+        (10_000_000, 9.9999e-7, 1_000_000_000),
+        // BTRS at the smallest n and mean it serves, and its flip.
+        (49, 0.2041, 1_000_000_000),
+        (49, 0.7959, 1_000_000_000),
+        (129, 10.0 / 129.0, 1_000_000_000),
+        (10_000_000, 1e-6, 1_000_000_000),
+        // The product/logarithm switch (16 steps) at about 2 standard deviations.
+        (200, 0.5, 1_000_000_000),
+        (2_000, 0.05, 1_000_000_000),
+        (100_000, 0.002, 1_000_000_000),
+        // Both sides of n = 2^32 (the product form's limit), small mean; and n = 2^40.
+        ((1 << 32) - 1, 10.5 / 4_294_967_296.0, 1_000_000_000),
+        (1 << 32, 10.5 / 4_294_967_296.0, 1_000_000_000),
+        (1 << 40, 1e-11, 1_000_000_000),
+        (1 << 40, 4e-11, 1_000_000_000),
+        // A wide flip.
+        (1_000_000, 0.999, 1_000_000_000),
+    ];
+    let mut failures = Vec::new();
+    for (ci, &(n, p, draws)) in cases.iter().enumerate() {
+        let (lo, m, probs) = binomial_window(n, p);
+        let len = probs.len();
+        let per = draws / THREADS;
+        let counts = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|t| {
+                    s.spawn(move || {
+                        let seed = (ci as u64 * 1_000 + t + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                        let mut rng = Rng::new(seed);
+                        let mut c = vec![0u64; len + 2];
+                        for _ in 0..per {
+                            let k = sample::binomial(&mut rng, n, p);
+                            if k < lo {
+                                c[len] += 1;
+                            } else if k - lo >= len as u64 {
+                                c[len + 1] += 1;
+                            } else {
+                                c[(k - lo) as usize] += 1;
+                            }
+                        }
+                        c
+                    })
+                })
+                .collect();
+            let mut total = vec![0u64; len + 2];
+            for h in handles {
+                for (a, b) in total.iter_mut().zip(h.join().unwrap()) {
+                    *a += b;
+                }
+            }
+            total
+        });
+        let d = (per * THREADS) as f64;
+        let outside = counts[len] + counts[len + 1];
+        let expected: Vec<f64> = probs.iter().map(|x| x * d).collect();
+        let (pv, df, z, at) = chi2_and_z(&counts[..len], &expected);
+        // Region masses.
+        let sd = (n as f64 * p * (1.0 - p)).sqrt();
+        let region = |f: &dyn Fn(f64) -> bool| {
+            let (mut o, mut e) = (0u64, 0.0);
+            for j in 0..len {
+                let k = (lo + j as u64) as f64;
+                if f(k) {
+                    o += counts[j];
+                    e += expected[j];
+                }
+            }
+            if e > 0.0 {
+                (o as f64 - e) / (e * (1.0 - e / d)).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let mf = m as f64;
+        let z_near = region(&|k| (k - mf).abs() <= 16.0);
+        let z_left = region(&|k| k < mf - 3.0 * sd);
+        let z_right = region(&|k| k > mf + 3.0 * sd);
+        let line = format!(
+            "binomial({n}, {p}) × {draws:.0e}: chi2 p {pv:.2e} on {df} df, max cell |z| {z:.2} \
+             (k {}), |k − m| ≤ 16 z {z_near:.2}, tails beyond 3σ z {z_left:.2} / {z_right:.2}, \
+             outside the window {outside}",
+            lo + at as u64
+        );
+        eprintln!("{line}");
+        if pv < P_MIN
+            || z > Z_MAX
+            || z_near.abs() > 5.0
+            || z_left.abs() > 5.0
+            || z_right.abs() > 5.0
+            || outside > 0
+        {
+            failures.push(line);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
