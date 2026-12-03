@@ -142,6 +142,9 @@ fn rules_variant(k: u32) -> Rules {
         3 => r.shield_step = false,
         4 => r.rapidfire_needs_living_target = false,
         5 => r.integer_stats = false,
+        // The ends of the valid range: no explosions at all, and a roll after any hull damage.
+        6 => r.explode_below = 0.0,
+        7 => r.explode_below = 1.0,
         _ => {}
     }
     r
@@ -259,6 +262,45 @@ fn targeted() -> Vec<(&'static str, Battle, Rules)> {
     ]
 }
 
+/// Battles big enough for the paths small ones never take: rapid-fire volleys counted by
+/// generation, binomials large enough for BTPE, thousands of fodder slots, and dozens of hits
+/// on each unit. They run fewer times, since the reference engine walks every shot.
+fn large() -> Vec<(&'static str, Battle, Rules)> {
+    let d = Rules::default;
+    vec![
+        (
+            "600 cruisers wipe fighters mid-volley",
+            battle(&[(206, 600)], &[(204, 500), (401, 100)], 0.0),
+            d(),
+        ),
+        (
+            "fodder by the thousand",
+            battle(
+                &[(207, 300), (206, 50), (214, 1)],
+                &[(212, 4000), (401, 3000), (402, 500)],
+                100.0,
+            ),
+            d(),
+        ),
+        (
+            "dozens of hits on each ship",
+            Battle {
+                attackers: vec![fleet(137.0, &[(204, 3000), (205, 200)])],
+                defenders: vec![fleet(90.0, &[(213, 60), (215, 20), (408, 2)])],
+            },
+            d(),
+        ),
+        (
+            "no explosions, hulls landing exactly on zero",
+            // Light fighters do 50 a shot, probes have 100 hull and no shield, and each probe
+            // takes about 6 hits a round: two hits leave a hull of exactly 0, which must count
+            // as destroyed. The gemini-xhigh engine kept such units alive (stage 5c).
+            battle(&[(204, 1300)], &[(210, 30), (408, 170)], 0.0),
+            rules_variant(6),
+        ),
+    ]
+}
+
 /// Random small battles: 1–3 attacking ship types, 1–4 defending types (ships, defenses and
 /// satellites), 1–60 units each, random tech and rules.
 fn random_battles(n: usize, seed: u64) -> Vec<(String, Battle, Rules)> {
@@ -297,6 +339,13 @@ fn check_all(scale: u64) {
     let mut p_min: f64 = 1.0;
     for (i, (name, b, rules)) in targeted().into_iter().enumerate() {
         let (f, p, n) = compare(name, &b, &rules, 3_000 * scale, 100 + i as u64);
+        failures.extend(f);
+        fields += n;
+        p_min = p_min.min(p);
+        tested += 1;
+    }
+    for (i, (name, b, rules)) in large().into_iter().enumerate() {
+        let (f, p, n) = compare(name, &b, &rules, 300 * scale, 300 + i as u64);
         failures.extend(f);
         fields += n;
         p_min = p_min.min(p);
