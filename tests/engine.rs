@@ -453,6 +453,11 @@ fn invalid_inputs_are_errors_not_panics() {
         (Tech::new(0.0, -150.0, 0.0), &Rules::default()),
         (Tech::new(f64::NAN, 0.0, 0.0), &Rules::default()),
         (Tech::new(0.0, 0.0, f64::INFINITY), &Rules::default()),
+        // Finite, but the scaled stat overflows to infinity (and a shield table of inf × 0
+        // would hold NaN).
+        (Tech::new(1e308, 0.0, 0.0), &Rules::default()),
+        (Tech::new(0.0, 1e308, 0.0), &Rules::default()),
+        (Tech::new(0.0, 0.0, 1e308), &float_stats),
     ] {
         let b = battle(Fleet::new(tech, &[(204, 5)]), fleet(0.0, &[(401, 3)]));
         assert!(Prepared::new(&b, rules).is_err(), "{tech:?}");
@@ -479,6 +484,43 @@ fn invalid_inputs_are_errors_not_panics() {
         Rules {
             universe: Universe {
                 repair_pct: 120,
+                ..Universe::default()
+            },
+            ..Rules::default()
+        },
+        // A NaN share slips past `share <= 0.0` and makes the debris NaN.
+        Rules {
+            universe: Universe {
+                debris_ships: f64::NAN,
+                ..Universe::default()
+            },
+            ..Rules::default()
+        },
+        Rules {
+            universe: Universe {
+                debris_defense: -0.5,
+                ..Universe::default()
+            },
+            ..Rules::default()
+        },
+        Rules {
+            universe: Universe {
+                debris_ships: 1.5,
+                ..Universe::default()
+            },
+            ..Rules::default()
+        },
+        // Zero debris per point would give the full moon chance for one light fighter.
+        Rules {
+            universe: Universe {
+                moon_debris_per_pct: 0.0,
+                ..Universe::default()
+            },
+            ..Rules::default()
+        },
+        Rules {
+            universe: Universe {
+                moon_debris_per_pct: f64::INFINITY,
                 ..Universe::default()
             },
             ..Rules::default()

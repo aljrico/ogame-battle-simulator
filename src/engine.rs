@@ -141,6 +141,11 @@ impl Prepared {
                         s.shield * (100.0 + t.shield) / 100.0,
                         s.structural_integrity * (100.0 + t.armour) / 1000.0,
                     );
+                    // A finite percentage can still overflow the stat: at +1e308% the shield
+                    // is infinite and its table (inf × 0) would hold NaN.
+                    if !(weapon.is_finite() && shield.is_finite() && hull.is_finite()) {
+                        return Err(Error::InvalidInput("tech percentage overflows a stat"));
+                    }
                     if rules.integer_stats {
                         shield = shield.floor();
                         hull = hull.floor().max(1.0);
@@ -257,6 +262,15 @@ fn check_rules(rules: &Rules) -> Result<(), Error> {
     if u.repair_pct > 100 || u.repair_spread_pct > 100 {
         return Err(Error::InvalidInput(
             "repair_pct and repair_spread_pct must be at most 100",
+        ));
+    }
+    // NaN fails `contains`, so a NaN share can't reach `Outcome::debris`.
+    if !(0.0..=1.0).contains(&u.debris_ships) || !(0.0..=1.0).contains(&u.debris_defense) {
+        return Err(Error::InvalidInput("debris shares must be within 0..=1"));
+    }
+    if !(u.moon_debris_per_pct.is_finite() && u.moon_debris_per_pct > 0.0) {
+        return Err(Error::InvalidInput(
+            "moon_debris_per_pct must be finite and above 0",
         ));
     }
     Ok(())
