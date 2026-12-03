@@ -27,11 +27,6 @@ impl UnitStats {
     pub fn is_defense(&self) -> bool {
         (400..500).contains(&self.id)
     }
-
-    /// Total build cost (metal + crystal + deuterium), the unit of the reports' "lost" field.
-    pub fn total_cost(&self) -> f64 {
-        self.metal + self.crystal + self.deuterium
-    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/data_tables.rs"));
