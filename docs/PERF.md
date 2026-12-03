@@ -533,17 +533,17 @@ The two rounds agree within 1–2% on every row despite load 13–15. Single-thr
 
 Accuracy is the fight stratum (14 real fights), `validate --runs 1000`, seed 1 for stage 1, mean of 5 seeds after. Speed rows come from different sessions on a shared machine, so compare within a row with care; the interleaved comparisons in each stage are the reliable ones.
 
-| | Stage 1 (baseline) | Stage 2 (GPT-6.2-astra) | Stage 3 (Gemini 4 Neon) | Stage 4 (Fable 5.2) | Stage 5b (Opus 5.5) |
-|---|---|---|---|---|---|
-| score | 0.837 | 0.837±0.001 | 0.838±0.000 | 0.838±0.000 | 0.838±0.001 |
-| loss-p, cov90 | 0.928, 98.1% | 0.928, 98.1% | 0.927, 97.7% | 0.927, 97.7% | 0.927, 98.1% |
-| rnd-p | 0.520 | 0.521 | 0.527 | 0.527 | 0.526 |
-| round-1 absorbed in band, p | 64.3%, 0.477 | 64.3%, 0.477 | 82.1%, 0.571 | 82.1%, 0.571 | 85.7%, 0.559 (seed noise: stage 4 gives 85.7% at seeds 2 and 4) |
-| rounds 2+ hits in band (teacher-forced) | – | – | – | 94.0% (new metric) | 94.0% |
-| single/huge, criterion | 5.14 ms | 5.35 ms (5.60 for stage 1 code, same session) | 4.96 ms | 4.81 ms (4.96 for the stage 3 engine, same session) | 2.40 ms (8.95 for the stage 4 engine, same session, under load) |
-| huge ×60, 1 thread, cycles | – | 1.215 G (measured in stage 3) | 1.162 G | 1.130 G | 0.485 G (1.175 G for stage 4, same session) |
-| corpus `validate --runs 1000`, 12 threads | 3.7 s quiet, 10.6 s contended | – | 5.12 s, 147 G cycles (re-measured in stage 4) | 3.92 s, 118 G cycles | 1.75 s, 41.3 G cycles (5.96 s, 124 G for stage 4, same session) |
-| what changed | engine, harness, benchmarks | correctness, per-round kills, multi-seed | shield steps, instant guard, compaction | instant margin, strict input, outcome-hash gate, 16-byte units | counted unit states, exact volley sampling, reference-engine distribution tests, property tests |
+| | Stage 1 (baseline) | Stage 2 (GPT-6.2-astra) | Stage 3 (Gemini 4 Neon) | Stage 4 (Fable 5.2) | Stage 5b (Opus 5.5) | Stage 5c (Fable 5.2, integrated) |
+|---|---|---|---|---|---|---|
+| score | 0.837 | 0.837±0.001 | 0.838±0.000 | 0.838±0.000 | 0.838±0.001 | 0.838±0.001 |
+| loss-p, cov90 | 0.928, 98.1% | 0.928, 98.1% | 0.927, 97.7% | 0.927, 97.7% | 0.927, 98.1% | 0.927, 98.1% |
+| rnd-p | 0.520 | 0.521 | 0.527 | 0.527 | 0.526 | 0.526 |
+| round-1 absorbed in band, p | 64.3%, 0.477 | 64.3%, 0.477 | 82.1%, 0.571 | 82.1%, 0.571 | 85.7%, 0.559 (seed noise: stage 4 gives 85.7% at seeds 2 and 4) | 85.7%, 0.559 |
+| rounds 2+ hits in band (teacher-forced) | – | – | – | 94.0% (new metric) | 94.0% | 94.0% |
+| single/huge, criterion | 5.14 ms | 5.35 ms (5.60 for stage 1 code, same session) | 4.96 ms | 4.81 ms (4.96 for the stage 3 engine, same session) | 2.40 ms (8.95 for the stage 4 engine, same session, under load) | 2.45 ms (5.97 for the stage 4 engine, same session, under load) |
+| huge ×60, 1 thread, cycles | – | 1.215 G (measured in stage 3) | 1.162 G | 1.130 G | 0.485 G (1.175 G for stage 4, same session) | 0.489 G (1.184 G for stage 4, same session) |
+| corpus `validate --runs 1000`, 12 threads | 3.7 s quiet, 10.6 s contended | – | 5.12 s, 147 G cycles (re-measured in stage 4) | 3.92 s, 118 G cycles | 1.75 s, 41.3 G cycles (5.96 s, 124 G for stage 4, same session) | 1.87 s, 40.3 G cycles (6.26 s, 119 G for stage 4, same session) |
+| what changed | engine, harness, benchmarks | correctness, per-round kills, multi-seed | shield steps, instant guard, compaction | instant margin, strict input, outcome-hash gate, 16-byte units | counted unit states, exact volley sampling, reference-engine distribution tests, property tests | review of both stage 5 branches: Opus's engine kept with a sampler fix, Gemini's rejected (inexact at `explode_below = 0`), its input checks and invariant tests ported |
 
 ## Stage 5b — Opus 5.5 mission
 
@@ -670,3 +670,166 @@ Proved means a complete argument here, or exhaustive checking over the stated do
 | I21 | Stage 4's unit slot `(group × 128) as u32` names the right group | **Counterexample**: it wraps from 2²⁵ groups on one side (for example 1.35 million ACS fleets of 25 types), so units land in the wrong group. Not run, since it needs more than 3 GB; the truncating cast is the proof. The new engine packs nothing |
 | I22 | Multinomial cell probabilities are in [0, 1] | **Proved** for whole weights (slot counts: the suffix sums are exact). Rapid-fire weights aren't whole, so suffix sums can round by about 1e-16; `.min(1.0)` keeps them probabilities |
 | I23 | The wipe walk always finds the wiping shot | **Proved**: it runs only when a side that was alive before the volley is dead after it, so some group has `wiped_at > 0`; every draw lands in a cell because the pool is the cells' sum |
+
+---
+
+## Stage 5c — Fable 5.2 review and integration
+
+**Branch** `stage5-integrate`, from stage 4 (`4eb1b9a`). **Commits:** the four of stage 5b (`1514e6a`, `431fb7f`, `4acc183`, `f815d75`, cherry-picked unchanged), then `f0581a0` (sampler fix), `dff0ce9` (input checks), `22cd297` (invariant tests), `52b5a3c` (distribution test), plus this log. Measured 2026-12-03 on the same machine, shared again (load average 15–27).
+
+Two models did the stage 5 mission independently, each on its own branch from stage 4: Gemini 4 Neon on `gemini-xhigh` (its report is that branch's `docs/PERF.md`, "Stage 5 — Gemini 4 mission") and Opus 5.5 on `opus-xhigh` (stage 5b above). Both replaced the per-unit engine with a batched one and called it exact. This stage checks both claims, picks what to keep and integrates it.
+
+**Short version.** This branch carries Opus's engine with one sampler bug fixed, Opus's tests, and from Gemini's branch two input checks, its invariant tests and its list of counterexamples. Against stage 4 it is 2.4–4.9× faster on big fights and 2.9× on the corpus, 8% slower on small battles, with the same accuracy. Gemini's engine is 6–36× faster and its speed claims reproduce, but it is not exact as shipped: with `explode_below = 0`, a setting the engine accepts, it keeps destroyed units alive and can panic. Its engine is also three times the code with almost no comments, and its random streams depend on the platform's math library. It is the design to port next, not the code to merge now.
+
+### Verdicts on the claims
+
+| Claim | Verdict | Evidence |
+|---|---|---|
+| Gemini: the engine is exact ("zero approximation") | **False as shipped.** Holds on every battle tested under the default rules and the six open-rule variants | With `explode_below = 0`: 3 of 24 edge battles panic (index out of bounds) and 2 give wrong outcomes at z up to 101 (*The two bugs*, below). Elsewhere: 0 of 12,253 two-sample tests on 69 battles fall below the Bonferroni level |
+| Gemini: 6–35× on big fights, 20× on the corpus | **Reproduced** | Cycles, min of 5 interleaved: huge 6.2×, fodder 29–36×, corpus 19.6–20.0×, mid 1.65×, small 0.99× (*Speed*). The corpus figure includes its harness changes (battles evaluated side by side, no thread hand-off for trivial battles), which matter only because its engine is that fast |
+| Gemini: exact samplers | **Holds** | Its samplers, lifted out and tested alone: binomial (19 parameter sets), Poisson (8), negative binomial (7), beta-binomial (5) and hypergeometric (5) by chi-square against the exact PMF at 1–4 × 10⁷ draws; occupancy (17 sizes), occupied-bin count (15) and uniform multinomial (7) against brute force. No failure |
+| Gemini: equivalence "proved" by a property test | **Weak** | The test compares means only (a wrong variance passes), on 6 battles, 1,000–1,200 runs, at 4.5 sd. It didn't see the bug above. The integrated distribution test does (p = 2.5e-34) |
+| Gemini: nothing broken | **Not quite** | fmt, clippy, tests, WASM and the anonymizer tests pass. But the lib.rs doctest was deleted, `version_matches_cargo` now compares a constant with itself, and nearly every doc comment is gone (the 2,212-line engine has 7 comment lines; stage 4's 939 lines had 122). The samplers call `ln`, `exp`, `ln_1p`, `powf` or `powi` on 23 lines; std documents their precision as varying by platform and Rust version, so a seed can give different outcomes on macOS, Linux and WASM, and the outcome hashes were pinned on macOS |
+| Gemini: 16% of the non-engine code deleted | **Mostly comments** | 416 lines less, 198 of them code. The rest is doc comments on public types, which this repo relies on to point at `docs/RULES.md` |
+| Opus: the engine is exact | **False as shipped, by one sampler bug; exact after a one-line fix** | BTPE's left tail doubled P(X = 0) where n p is just above 10 (*The two bugs*). Everything else held: the argument was re-derived line by line, and 0 of 12,257 two-sample tests plus 0 of 1,504 edge-rule tests are flagged |
+| Opus: 2.4–4.8×, 3.0× on the corpus, small 7% slower | **Reproduced** | huge 2.42×, fodder 4.2–4.8×, corpus 2.95–2.99×, mid 1.29×, small 0.92× |
+| Opus: distribution tests catch mistakes | **Holds, with one gap closed here** | Its test fails Gemini's engine, a real mutant, but only once a battle with exact-zero hulls and `explode_below = 0` was added. It also only ran battles of up to 60 units a type, so volleys counted by generation never ran end to end; four larger battles do that now |
+| Both: accuracy unchanged on the corpus | **True, and weak evidence** | Every headline column matches within seed noise for both engines. But only 14 battles fight, and the corpus can't see either bug above. One printed number does move: see *Accuracy* |
+
+### How exactness was checked
+
+1. **Reading the samplers and the engine code.** Opus's argument holds as written: a volley's cells (target group × chains or not) are i.i.d. draws that end at the `count`-th stop, so the chained shots are negative binomial and each kind splits multinomially; given the counts, firing order is a uniform arrangement ending in a stop, independent of which slots were hit, so the wipe walk may be drawn after the groups took their shots; the hits fired are `count` plus the chained shots strictly before the wiping one. Gemini's design holds too where it was read (about three quarters of the engine): the alive-shots bound, the beta-binomial and hypergeometric split of a batch that might wipe the enemy, the endgame's geometric skipping over dead targets, and Poissonized occupancy are all correct in distribution. The bug is in a shortcut, not in the statistics.
+2. **Samplers against exact laws**, in the table above. This is what found Opus's bug: battle-level tests can't see an error of 4e-5.
+3. **A battle-level battery against the stage 4 engine.** 69 battles: 27 aimed at rapid-fire chains, the wipe-out stop from 3 shooters to 3,000, a deathstar's 1,250-shot chains, partial shield steps, bounces, dozens of hits a unit, explosion thresholds, ACS with mixed tech, fodder at three shots-per-target ratios, zero-damage shooters, sizes around each engine's internal thresholds, and the four scenarios; plus 42 open-rule variants (no steps, float stats, both, hull-only explosions, current-shield bounce, rapid fire on dead targets). 12,000 to 1,600,000 runs per engine per battle, independent seeds. Every outcome field (winner, rounds, kills and rebuilds per type, and per round each side's hits, strength and absorbed and the kills per type) gets a mean z-test, a variance z-test and a chi-square on its shape; six random projections of all fields and six products of field pairs get a KS test, to catch a wrong joint law behind right marginals. About 12,250 tests per pair of engines, so the Bonferroni level is 4.1e-6.
+
+   | Compared with stage 4 | Tests | Smallest p | Below 4.1e-6 |
+   |---|---|---|---|
+   | stage 4 again, other seed (the null) | 12,271 | 1.1e-4 | 0 |
+   | Opus as shipped | 12,257 | 5.5e-6 | 0 |
+   | Gemini as shipped | 12,253 | 8.8e-5 | 0 |
+   | this branch (against the second stage 4 sample) | 12,277 | 3.8e-4 | 0 |
+
+   Opus's 5.5e-6 is one field's variance, and the stage 4 sample is the outlier there: its sd is 3.821, against 3.862 in the second stage 4 sample, 3.877 for Opus and 3.860 for Gemini; against the second sample the same battle's smallest p is 0.015. A first pass flagged absorbed totals in both engines at p = 0. That was an artefact: with shield steps a broken shield leaves a fractional remainder, so absorbed is a float sum whose last bits depend on the order of the shots, and exact ties fell on both sides of a bin edge. Rounding to 1e-6, as the repo's own test does, removed all of them.
+4. **Edge rules.** 24 battles at 0% tech, where exact coincidences are common (damage equal to a shield, damage exactly 1% of a shield, hulls landing exactly on 0 or on the explosion threshold), under `explode_below` 0, 0.5 and 1, one round only, rapid-fire overrides, and the open-rule variants: 1,504 mean and variance tests per engine. Stage 4 against itself, Opus and this branch: none beyond 4.5 sd. Gemini: five battles fail, all with `explode_below = 0`.
+5. **The repo's own tests at 25× the runs** (`cargo test --release --test distribution -- --ignored`): 41 battles, 1,675 fields, smallest p 5.8e-5, which a correct engine gives about one time in ten.
+6. **The corpus, for rare events.** For every group of the 14 fights, the share of runs in which any unit dies and in which all die, 4,000 runs per engine: no difference between stage 4, this branch and Gemini's engine. Seven groups lose a unit in 0.02–0.8% of runs, in every engine alike.
+
+### The two bugs
+
+**Gemini: a hull that lands exactly on zero.** `resolve_multi_hits` skips over the hits that can't trigger an explosion roll: `jump = min(hits, floor((hull − threshold) / damage))`, and if no hit is left after the jump it returns the unit alive. With `explode_below = 0` the threshold is 0, so the jump can leave a hull of exactly 0, which the per-unit engine destroys (`hull <= 0`). The unit stays "alive"; the tail compaction then drops it from the array without lowering the group's live count, so the group keeps a unit that nothing can hit. 1,300 light fighters against 30 probes and 170 large shield domes at 0% tech, six rounds: 29.50 probes destroyed on average, where the per-unit engine and this branch destroy all 30 in every run (z = 101). In a mixed battle with float stats the attacker should always win and draws 5.2% of the time. In three others the stale count indexes an empty bucket list and the run panics (`index out of bounds: the len is 0 but the index is 18446744073709551615`). `check_rules` accepts `explode_below` anywhere in 0..=1, and 0 means "no explosions", a variant someone will try. The default 0.7 is safe: there the jump stops at a hull at or above the threshold, which is alive in both engines.
+
+**Opus: BTPE's left tail.** The binomial sampler's left exponential tail proposes x below 0 and must reject it. The code cast x to `i64`, which rounds toward zero, so every x in (−1, 0) became a proposal for 0 and was accepted like one. P(X = 0) doubled: at n = 1000, p = 0.0101, 31,226 zeros in 4 × 10⁸ draws against 15,609 expected (z = +125); at n = 200, p = 0.051, 22,500 against 11,358. The error is at most e⁻¹⁰ = 4.5e-5 per draw and only where n p is just above 10; at n p = 20 it is below 1e-8. Fixed by flooring (`f0581a0`), with a test that counts the zeros; the fixed sampler passes 21 parameter sets at 4 × 10⁷ draws each. No pinned outcome hash moved.
+
+### Kept and rejected
+
+| From | What | Decision | Why |
+|---|---|---|---|
+| Opus | Engine: counted unit states, volleys drawn whole, the wipe walk (`src/engine.rs`, `src/sample.rs`) | **Kept**, with the BTPE fix | The only engine whose exactness could be checked end to end: the hot path is short enough to read whole, and every test above passes. 2,000 lines with its samplers and unit tests, against 3,101 for Gemini's |
+| Opus | The stage 4 engine as an oracle (`tests/common/reference.rs`, pinned to the stage 4 hashes), `tests/distribution.rs`, `tests/properties.rs`, the anonymizer property test | **Kept** | The oracle is the per-unit engine, bit for bit. The distribution test compares laws, not means |
+| Opus | `libm` for logarithms | **Kept** | One stream on every platform (AGENTS.md, determinism) |
+| Opus | `UnitStats::total_cost` deleted | **Kept** | Nothing calls it |
+| Gemini | Engine: buckets of identical units, Poissonized occupancy, batched rapid fire (`src/engine.rs`, `src/rng.rs`) | **Rejected as shipped** | Not exact in the valid rule space, and it can panic; about a quarter of it is still unread, and the one function read most closely held the bug. Uncommented, and platform-dependent. Its speed is real: see *Next ideas* |
+| Gemini | Reject tech that overflows a stat (its I15) | **Kept** (`dff0ce9`) | `Tech::new(1e308, …)` passed the range check and put NaN in the shield table |
+| Gemini | Its counterexample CE2: unchecked `Universe` settings | **Fixed here** (`dff0ce9`) | A NaN debris share gave NaN debris; zero debris per moon point gave the full moon chance for one light fighter. Now `InvalidInput`. Gemini documented it and left it |
+| Gemini | Invariant tests and the counterexample test | **Kept, ported** (`22cd297`, `tests/invariants.rs`) | They cover what `tests/properties.rs` doesn't: up to 700 units a type, ACS, `max_rounds` 1–6, symmetry between the sides, both rebuild regimes, the data tables. `explode_below` now includes 0 and 1 |
+| Gemini | The rest of its `tests/properties.rs` (the bug-by-bug tests, a second oracle) | **Not taken** | They overlap Opus's, which are proptest-based and were each checked by putting the bug back |
+| Gemini | Battles evaluated side by side in `validate` | **Rejected** (re-measured) | Output byte-identical, but with this engine the corpus goes from 40.7 to 39.8 G cycles and 1.99 to 1.91 s (min of 4): the big fights dominate and already use every core |
+| Gemini | No thread hand-off for trivial battles in `mc::run` | **Rejected** (re-measured) | 40.8 → 40.4 G cycles, wall time unchanged |
+| Gemini | Comments stripped from eight files; `LeftJson` and four unused `BattleJson` fields deleted; `validate.rs` deduplicated (−165 lines) | **Rejected** | The comments are the link from code to `docs/RULES.md`. The JSON fields are public API that documents the fixture format, like the `cargo`, `speed` and `fuel` stats Opus kept. The `validate` refactor is tangled with the comment removal, and 94 lines of code aren't worth re-verifying the protected harness |
+| New | `tests/distribution.rs`: four larger battles, `explode_below` 0 and 1 among the rule variants | **Added** (`52b5a3c`) | Closes the two gaps in the verdict table. Checked against a real mutant: Gemini's engine fails it |
+
+Goal 2 of the mission (delete half the codebase) stays unmet on every branch. Production code (`src/`, `build.rs`, `benches/`) is 3,676 lines at stage 4 and 4,627 here; tests went from 837 lines and 38 test functions to 3,037 and 73.
+
+### Accuracy
+
+`validate fixtures/battles --runs 1000 --seeds 5`, default rules, stage 4 against this branch (identical to Opus's as shipped: the sampler fix changes no corpus stream at these seeds):
+
+| stratum (seeds 1–5) | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| all (99), stage 4 | 99.0% | 99.0% | 98.4±0.0% | 0.936±0.001 | 98.0±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.977±0.000 | 0.679±0.002 | 90.7±0.4% |
+| all (99), stage 5c | 99.0% | 99.0% | 98.3±0.0% | 0.936±0.000 | 98.3±0.8% | 0.2% | 17.0±0.3% | 0.526±0.003 | 0.977±0.000 | 0.679±0.003 | 90.3±0.2% |
+| fight (14), stage 4 | 92.9% | 92.9% | 88.4±0.2% | 0.927±0.002 | 97.7±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.838±0.000 | 0.679±0.002 | 90.7±0.4% |
+| fight (14), stage 5c | 92.9% | 92.9% | 88.3±0.2% | 0.927±0.001 | 98.1±1.0% | 0.2% | 17.0±0.3% | 0.526±0.003 | 0.838±0.001 | 0.679±0.003 | 90.3±0.2% |
+
+rnd-in is 100% and pct 0.499 in every row. The outcomes are no longer byte-identical to stage 4 (the RNG is drawn in another order), so "the same" means within seed noise. To check that the 0.4-point gap in rk-cov is noise, both engines also ran seeds 6–15: fight stratum, stage 4 against stage 5c, loss-p 0.926±0.001 and 0.927±0.001, cov90 98.3±0.6% and 98.3±0.6%, rnd-p 0.527±0.002 and 0.526±0.003, score 0.838±0.001 and 0.838±0.001, rk-p 0.679±0.002 and 0.679±0.003, rk-cov 90.4±0.2% and 90.4±0.3%. Stage 4's own rk-cov moves from 90.7 to 90.4 between the two sets of seeds.
+
+Post-battle, seed 1: moon chance 16/16; rebuild n=53, cost-weighted error 6.7% (6.6%), 94.3% in band, p 0.596 (0.600); the rebuild rule given the real losses is unchanged, as it must be (it doesn't use the engine).
+
+**One printed number is fragile, in every engine.** "Lost resources per side" reads n=25, error 9.4% at stage 4, seed 1, and n=26, error 55.4% here. It is not a regression. A side that lost nothing in the report loses one unit in about 0.1% of simulated runs; when that happens in any of the 1,000 runs the side enters the list with a relative error of its mean loss over 1. Stage 4 itself prints n=26 at 7 of seeds 1–12, with errors of 55% to 194%, and this branch prints n=25 and 9.4% at seed 5. The same event moves the headline's loss-n between 102 and 106. Neither branch's report mentions it. The line needs a value-weighted error, like the rebuild line got in stage 3.
+
+### Speed
+
+Cycles per process (`/usr/bin/time -l`), min of 5 interleaved trials, the stage 4 workloads, load 20–27. The last two columns are the branches as shipped, for the verdicts above.
+
+| Workload | Stage 4 | Stage 5c | Speedup | Wall, min | Opus as shipped | Gemini as shipped |
+|---|---|---|---|---|---|---|
+| small ×20,000, 1 thread | 462 M | 502 M | **0.92×** (8% slower) | 0.12 → 0.14 s | 504 M, 0.92× | 469 M, 0.99× |
+| mid ×400, 1 thread | 692 M | 544 M | 1.27× | 0.19 → 0.16 s | 535 M, 1.29× | 420 M, 1.65× |
+| huge ×60, 1 thread | 1,184 M | 489 M | 2.42× | 0.36 → 0.14 s | 489 M, 2.42× | 191 M, 6.20× |
+| fodder ×24, 1 thread | 804 M | 195 M | 4.13× | 0.23 → 0.05 s | 192 M, 4.18× | 27.7 M, 29.0× |
+| fodder ×96, 12 threads | 4,167 M | 854 M | 4.88× | 0.22 → 0.03 s | 863 M, 4.83× | 116 M, 35.9× |
+| huge ×240, 12 threads | 4,971 M | 2,107 M | 2.36× | 0.26 → 0.09 s | 2,101 M, 2.37× | 806 M, 6.16× |
+| corpus `validate --runs 500`, 12 threads | 61.2 G | 20.4 G | 2.99× | 3.66 → 0.93 s | 20.4 G, 2.99× | 3.06 G, 20.0× |
+| corpus `validate --runs 1000`, 12 threads | 118.7 G | 40.3 G | **2.94×** | 6.26 → 1.87 s | 40.3 G, 2.95× | 6.07 G, 19.6× |
+| corpus `--runs 1000 --seeds 5` (min of 2) | 606 G | 202 G | 2.99× | 37.8 → 11.8 s | – | – |
+
+Instructions retired tell the same story without the load: huge 1,865 → 1,332 M, fodder 1,903 → 756 M, corpus 243 → 148 G.
+
+`cargo bench`, criterion medians, stage 4 against this branch, run alternately. Two rounds were run; the first overlapped other work on the machine (it read 13.2 ms for stage 4's single/huge), so this is the second:
+
+| Benchmark | Stage 4 | Stage 5c | Change |
+|---|---|---|---|
+| single/small | 6.91 µs · 145k sims/s | 7.50 µs · 133k sims/s | +8% |
+| single/mid | 518 µs · 1,931 sims/s | 405 µs · 2,468 sims/s | −22% |
+| single/huge (100k vs 100k) | 5.97 ms · 167 sims/s | 2.45 ms · 408 sims/s | **−59%** (2.44×) |
+| single/fodder | 10.23 ms · 98 sims/s | 2.34 ms · 427 sims/s | **−77%** (4.37×) |
+| parallel/small (20,000 runs) | 23.6 ms · 847k sims/s | 25.1 ms · 798k sims/s | +6% |
+| parallel/mid (2,000) | 165 ms · 12.1k sims/s | 135 ms · 14.8k sims/s | −18% |
+| parallel/huge (1,000) | 1.13 s · 884 sims/s | 444 ms · 2,252 sims/s | **−61%** (2.55×) |
+| parallel/huge/100 | 118 ms · 849 sims/s | 44.0 ms · 2,275 sims/s | **−63%** (2.68×) |
+| parallel/fodder (240) | 560 ms · 428 sims/s | 110 ms · 2,182 sims/s | **−80%** (5.09×) |
+| prepare/huge | 1.41 µs | 1.87 µs | +0.46 µs once per battle (the volley table) |
+
+Stage 4's own numbers are 20–35% above its quiet-machine ones (4.81 ms for single/huge), so read the ratios, not the times; they agree with the cycle counts.
+
+**Where the time goes now** (shots by engine path over the corpus, 50 runs, from a throwaway counter build): 52% of shots land in the fodder loop (every unit of the group is fresh or destroyed and one hit destroys it), 23,600 shots per call; 47% in the general loop, 2,700 per call, on groups where on average 45% of the slots hold a damaged unit; 1% always bounce. Gemini's engine replaces the first with one occupied-bins draw and the second with one occupancy histogram per bucket of identical units, which is where its 20× comes from.
+
+### Invariants and counterexamples from Gemini's branch
+
+Gemini's list (I1–I21) agrees with stage 5b's on determinism, conservation, the winner, round and shot bounds, absorption, rebuild bounds and the data tables; those are tested in `tests/invariants.rs` as well now. Its counterexamples, all reproduced on this branch, and what became of each:
+
+| # | Counterexample | Status here |
+|---|---|---|
+| CE1 | Armour −100% is accepted under integer stats (the hull is floored, then raised to 1) and rejected under float stats | Pinned. By design: a unit has at least 1 hull |
+| CE2 | `Universe` settings unchecked: NaN debris share, zero debris per moon point | **Fixed**, tested |
+| CE3 | Current-shield bounce with shield steps: a hit under one step doesn't bounce off a depleted shield and removes no step, so the shield absorbs without limit (59,000 from a 10,000 shield) | Pinned. An interaction of two open-rule variants; neither is the default pair |
+| CE4, CE5 | The instant guard at small ratios: at `instant_ratio = 10`, 55 fighters "instantly" beat a large dome they can never hurt (each hit takes one shield step); at ratio 2, 100 shooters beat 10 domes | Pinned. At the default 10⁴ the shot margin hides both, but the guard's "concentrated fire" test ignores shield steps and counts one weak unit, not all of them |
+| CE6 | The guard's "harmless" test uses the mean rapid-fire chain | Pinned; already a known gap (RULES §6) |
+| CE7 | `chance_threshold(1.0)` fires with probability 1 − 2⁻⁶⁴ | Pinned. Rapid fire no longer goes through thresholds; the rebuild roll and binomials of up to 8 trials do |
+| CE8 | `Dist::below_and_equal` is wrong when the values contain −NaN | Pinned. No simulated quantity is NaN |
+| CE9 | Swapping two ACS fleets changes the outcome law | Pinned. By design: fleets fire in order (RULES §3.3) |
+| CE10 | `max_rounds = 0` gives 0 rounds and a draw with both sides alive | Pinned |
+| I15 | A finite tech percentage overflows a stat to infinity | **Fixed** (Gemini's fix), tested |
+| new | Gemini's engine with `explode_below = 0` | Counterexample to its I13. In the distribution test |
+| new | BTPE's left tail in Opus's sampler | Counterexample to stage 5b's I13 ("tested against the PMFs"). **Fixed**, tested |
+
+### Guardrails
+
+On the final commit: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo clippy --lib --no-default-features -- -D warnings`; `cargo test` (73 tests: 16 unit, 1 corpus, 3 distribution, 28 engine, 6 invariants, 2 outcome hash, 16 properties, 1 doctest; 15 s); `cargo build --target wasm32-unknown-unknown --no-default-features --lib`; `python3 tools/test_anonymize.py` (6 tests). The outcome hashes are the ones stage 5b pinned: 25 of 28 differ from stage 4 because the RNG is drawn in another order (the three instant-battle hashes are identical), and the reference engine in the tests still reproduces all 28 stage 4 hashes.
+
+### Open risks
+
+- **Exactness rests on argument plus statistics, not on a proof checker.** The tests would catch an error of about 0.1% in a mean or a few percent in a variance on the battles they run. The BTPE bug shows what gets through: a 4e-5 error in one sampler was invisible at battle level. The samplers are now tested directly, but only at the parameter sets listed.
+- **Probabilities are `f64`.** A rapid-fire continuation is (n − 1)/n to 2⁻⁵³, multinomial weights carry rounding of about 1e-16, and the geometric sampler's tail is cut at probability 2⁻⁵³. Under float stats, absorbed totals differ from the per-unit engine in the last bits.
+- **`libm` is now part of the stream.** A `libm` release that changes a result in the last bit would change outcomes for some seeds and trip the pinned hashes. `Cargo.lock` pins it for the binaries; library users resolve their own.
+- **Small battles are 8% slower**, and that is the browser's common case.
+- **The corpus still can't arbitrate.** 14 fights; every engine here, including one with a known bug, scores the same on it.
+- **Known rule gaps are unchanged** (RULES §6), and CE3–CE5 above add detail to the instant-calculation one.
+
+### Next ideas
+
+- **Port Gemini's occupancy sampling onto the counted-state engine.** The numbers say it is worth 5–7× more on big fights. Do it in two steps, each behind `tests/distribution.rs` at 25× and a direct test of each sampler: first the occupied-bins draw for the fodder loop (about half the corpus's shots; the wipe index it loses is needed only when the volley can wipe the side, which a shot count can rule out beforehand); then identical-state buckets with an occupancy histogram for the general loop. Take the samplers with `libm` in place of `f64::ln` and `exp`, keep the comments, and carry the two fixes: the jump must not land a hull on 0, and no shortcut may assume `explode_below > 0`.
+- **Sampler tests in CI at more parameter sets**, sized to see a 1e-5 cell: the binomial around every switch between methods (n = 8, n p = 10, p = 0.5), not just inside each.
+- **Make "lost resources per side" value-weighted**, so one rare loss can't swing it.
+- **A negative-binomial sampler** in place of one geometric per rapid-fire unit, for the small-battle regression (stage 5b's idea; Gemini's gamma–Poisson one passed its test here).
+- The stage 4 ideas still stand, led by per-unit effective stats in the fixtures and a WASM benchmark.
