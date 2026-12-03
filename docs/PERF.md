@@ -918,3 +918,70 @@ The 25× distribution run checked 42 battles and 1,710 fields against the per-un
 ### Next ideas
 
 Small and mid still spend most sampled time resolving dense shots. Test a shared occupancy proposal for the distinct states in a dense target group and recover the last-kill position from the conditional shot order. That could batch more short volleys while keeping the existing stop rule.
+
+### Round 2
+
+Round 1 left small at 0.73× and mid at 0.68×. Round 2 works on volleys that hit groups held unit by unit (the dense tail), where small and mid spend most of their time.
+
+**Review fix.** `take_shots` now returns a wipe index only when `track_wipe` is set and returns 0 otherwise, so `fire` never stores a stale index.
+
+**Count, then apply.** Within one volley, a unit's fate depends only on its own sequence of hits. Each shot picks a uniform slot regardless of state, and every explosion roll and shield step comes from that unit's own hits in order. So for a volley that cannot wipe the side (`!track_wipe`), the engine can count hits per slot first and then apply each unit's hits in order (`counted_hits`, `take_hits`). The law is exact, and float sums change only in their last bits. This pays only when shots ≥ 3 × living. At lower densities the per-unit loop mispredicts at about two hits per unit, and small fell back to 0.72×.
+
+**One-hit kills.** When a hit destroys any state of the target (`one_hit_kills`: damage beats the shield and the leftover hull is ≤ 0, which holds for damaged units too), a slot's fate is decided by its first hit. `fodder_hits` records the first shot per slot in chunks. The wiping shot is the last of those first hits, so wipe reconstruction stays exact.
+
+**Branch-free loop.** `dense_hits` resolves a hit with `std::hint::select_unpredictable`. Plain selects were turned back into branches by LLVM. The loop always draws an explosion roll; an unused roll is an independent draw and doesn't change the law. Dead units keep hull 0, and a dummy dead unit sits past the end to absorb shots at dead slots. The loop draws slots 16 shots ahead and touches their units so the memory loads overlap. It then removes the destroyed units in O(kills), without sorting.
+
+The branch-free loop only wins when outcomes are hard to predict. `swift` therefore picks it in two cases, and only when shots < 3 × living:
+- every hit may destroy or roll (`hits_to_matter == 1` and not a sure kill);
+- up to three hits matter and shots ≥ half the living.
+
+An earlier version (`hits_to_matter ≤ 3` alone) quietly pushed huge from 0.39× to 0.48×. The cause was dense volleys on groups under 64 units, at about 33 cycles a shot, where same-slot stores chain through the load. Those volleys go back to the ordered loop.
+
+**Binomial switch.** Inversion now covers means below 20, up from 10. That's worth about 1.5% on small. A new ignored test checks the binomial at 5 × 10⁷ draws per case on both sides of the old and new switch, including the p > 0.5 flip. The largest chi-square z is 2.95 and the largest cell |z| is 3.94.
+
+**Debug overflow.** The shield-step update in `resolve` now uses a saturating add. `lost` saturates for huge damage, and debug builds panicked on a value that was then discarded. Release results are unchanged.
+
+**Rejected:**
+- A dead-slot cell in the non-chain multinomial. It costs an extra binomial: small 0.59×, mid 0.66×.
+- The first count-then-apply. It replayed the volley on group wipes and serialized increments through a single dead-bin counter, and it ran small at 1.30×.
+- A chunked fodder variant (slower).
+- Drawing slots ahead in the branchy ordered loop: small 0.62×, mid 0.64×.
+- Lowering the counted threshold to 1 shot per living unit.
+
+**Tests.** `volley_paths_match_shots_one_by_one` runs every path against a one-by-one reference across 16 cases, with exact histograms for integer fields. The cases include:
+- fodder wipes;
+- dead slots;
+- hull landing exactly on zero, with explosions on and off;
+- current-shield bounces, with and without every-hit rolls;
+- regenerated shields and float stats.
+
+It catches mutants that flip the hull test, shift the wipe index, drop the bounce or skip rolls.
+
+**Hashes.** The draw order changed: first-hit marks, counted hits, slots drawn before rolls within a batch, and the binomial switch. 24 of 28 outcome hashes were re-pinned. All four instant hashes are unchanged, along with fodder/float-classic.
+
+#### Round 2 speed
+
+Minimum of five interleaved per-process cycle measurements against `07951b0`.
+
+| Workload | 07951b0 cycles | Round 2 cycles | After / before | Round 1 | Target |
+|---|---:|---:|---:|---:|---|
+| small ×20,000, 1 thread | 503,468,660 | 276,790,438 | 0.5498 | 0.7271 | Missed |
+| mid ×400, 1 thread | 539,529,880 | 314,216,421 | 0.5824 | 0.6783 | Missed |
+| huge ×60, 1 thread | 484,168,192 | 181,946,689 | 0.3758 | 0.3903 | Met |
+| fodder ×24, 1 thread | 191,151,984 | 31,639,739 | 0.1655 | 0.1679 | Met |
+| corpus, 1,000 runs, 12 threads | 41,017,531,074 | 7,516,175,285 | 0.1832 | 0.1999 | Met |
+
+#### Round 2 accuracy
+
+`validate fixtures/battles --runs 1000 --seeds 5`:
+
+| Stratum | Winner | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| All (193) | 99.5% | 99.1±0.0% | 0.935±0.001 | 98.4±0.0% | 0.2% | 18.3±0.1% | 0.521±0.002 | 0.987±0.000 | 0.673±0.003 | 90.8±0.3% |
+| Fight (15) | 93.3% | 87.8±0.3% | 0.925±0.001 | 98.2±0.0% | 0.2% | 18.3±0.1% | 0.521±0.002 | 0.835±0.001 | 0.673±0.003 | 90.8±0.3% |
+
+Every column is within seed noise of the baseline and of round 1.
+
+#### Round 2 next ideas
+
+Small and mid still miss 0.50×. In mid, about a quarter of the time goes to binomial sampling: inversion at about 55 ns a call and BTPE at about 50 ns. A cheaper binomial (BTRD, or inversion from the mode with a table) could cut that, provided it passes the high-power PMF test. `hits_until_wipe` takes about 6% of small. Most of mid's shots fall at fewer than one shot per living unit, where neither count-then-apply nor the first-hit marks apply.
