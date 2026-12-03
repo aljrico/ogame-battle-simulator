@@ -1,6 +1,8 @@
 """Tests for tools/anonymize.py. Synthetic records only; run with `python3 tools/test_anonymize.py`."""
 
 import json
+import random
+import string
 import sys
 import unittest
 from pathlib import Path
@@ -83,6 +85,54 @@ class AnonymizeTest(unittest.TestCase):
 
     def test_records_without_a_key_are_skipped(self):
         self.assertIsNone(anonymize.anonymize(record(key="")))
+
+
+def containers(node, out):
+    """Every dict and list inside `node`, `node` included."""
+    if isinstance(node, (dict, list)):
+        out.append(node)
+        for child in node.values() if isinstance(node, dict) else node:
+            containers(child, out)
+    return out
+
+
+def plant(rec: dict, secret: str, rng: random.Random) -> None:
+    """Hide `secret` somewhere in `rec`: as a new key, a new value, or in place of a value."""
+    box = rng.choice(containers(rec, []))
+    if isinstance(box, list):
+        if box and rng.random() < 0.5:
+            box[rng.randrange(len(box))] = secret
+        else:
+            box.append(rng.choice([secret, {"name": secret}, [secret]]))
+        return
+    how = rng.randrange(3)
+    if how == 0 or not box:
+        box[secret] = rng.choice([1, secret, {"x": 1}])
+    elif how == 1:
+        box[rng.choice(["name", "owner", "coords", "note", "x" + secret[:3]])] = secret
+    else:
+        box[rng.choice(list(box))] = rng.choice([secret, {"name": secret}, [secret, 1]])
+
+
+class PlantedSecretsTest(unittest.TestCase):
+    """Stage 2 #1 as a property: whatever field a raw record grows, and wherever a name or a
+    coordinate turns up (as a key, a value, or in place of a number), it never reaches a
+    fixture. 2,000 random records, fixed seed."""
+
+    def test_planted_secrets_never_leak(self):
+        rng = random.Random(20261203)
+        for case in range(2000):
+            rec = record()
+            secret = "Q" + "".join(rng.choice(string.ascii_letters) for _ in range(9))
+            if rng.random() < 0.3:
+                secret = f"{rng.randint(1, 9)}:{rng.randint(100, 499)}:{rng.randint(1, 15)}"
+            for _ in range(rng.randint(1, 4)):
+                plant(rec, secret, rng)
+            try:
+                fx = anonymize.anonymize(rec)
+            except (TypeError, ValueError, AttributeError, KeyError):
+                continue  # Malformed records may be rejected; rejecting leaks nothing.
+            self.assertNotIn(secret, json.dumps(fx), f"case {case}")
 
 
 if __name__ == "__main__":
