@@ -36,7 +36,8 @@ pub fn binomial(rng: &mut Rng, n: u64, p: f64) -> u64 {
 }
 
 /// Inversion (Kachitvichyanukul and Schmeiser's BINV): walk the CDF from 0. Used when the mean
-/// `n × p` is below 10, so the walk is short and `q^n` doesn't underflow.
+/// `n × p` is below 20, so the walk is short and `q^n` doesn't underflow (it is at least
+/// e^-40 here).
 fn binv(rng: &mut Rng, n: u64, p: f64) -> u64 {
     // P(X > 110) is below 1e-50 at these means; a walk that long is a rounding artefact
     // (u within an ulp of 1), so it starts over.
@@ -69,7 +70,7 @@ fn binv(rng: &mut Rng, n: u64, p: f64) -> u64 {
 /// Kachitvichyanukul and Schmeiser's BTPE (Commun. ACM 31(2), 1988): rejection from a
 /// triangle, two parallelograms and two exponential tails, with the final test against the
 /// exact probability (the signs of the Stirling terms as in GSL). This follows the version in
-/// numpy and `rand_distr`. `p <= 0.5` and `n × p >= 10`.
+/// numpy and `rand_distr`. `p <= 0.5` and `n × p >= 20`.
 fn btpe(rng: &mut Rng, n: u64, p: f64) -> u64 {
     const SQUEEZE_THRESHOLD: i64 = 20;
     let nf = n as f64;
@@ -725,6 +726,60 @@ mod tests {
             stat += (o_acc - e_acc).powi(2) / e_acc.max(1e-9);
             let z_chi = (stat - df as f64) / (2.0 * df as f64).sqrt();
             let line = format!("poisson({mean}): chi2 {stat:.0} on {df} df (z {z_chi:.2}), max cell |z| {z_max:.2}");
+            eprintln!("{line}");
+            if z_chi > 6.0 || z_max > 5.5 {
+                failures.push(line);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Stage 6 round 2 moved the switch from inversion to BTPE from a mean of 10 to 20: the
+    /// binomial at 5 × 10^7 draws per case on both sides of the old and the new switch, with
+    /// small and large n and the p > 0.5 flip.
+    #[test]
+    #[ignore = "slow: run with --release"]
+    fn binomial_matches_its_pmf_at_high_power() {
+        const DRAWS: u64 = 50_000_000;
+        let mut rng = Rng::new(2020);
+        let mut failures = Vec::new();
+        for &(n, p) in &[
+            (40u64, 0.24975),
+            (1_000, 0.01),
+            (40, 0.49975),
+            (2_000, 0.009_995),
+            (20_000, 0.000_999_5),
+            (2_000, 0.01),
+            (40, 0.5),
+            (100, 0.25),
+            (2_500, 0.992),
+            (30, 0.6667),
+        ] {
+            let probs = pmf(n, p);
+            let mut counts = vec![0u64; n as usize + 1];
+            for _ in 0..DRAWS {
+                counts[binomial(&mut rng, n, p) as usize] += 1;
+            }
+            let (mut stat, mut df, mut z_max) = (0.0, 0usize, 0.0f64);
+            let (mut e_acc, mut o_acc) = (0.0, 0.0);
+            for (k, &q) in probs.iter().enumerate() {
+                let e = q * DRAWS as f64;
+                if e >= 20.0 {
+                    z_max = z_max.max((counts[k] as f64 - e).abs() / e.sqrt());
+                }
+                e_acc += e;
+                o_acc += counts[k] as f64;
+                if e_acc >= 20.0 {
+                    stat += (o_acc - e_acc).powi(2) / e_acc;
+                    df += 1;
+                    (e_acc, o_acc) = (0.0, 0.0);
+                }
+            }
+            stat += (o_acc - e_acc).powi(2) / e_acc.max(1e-9);
+            let z_chi = (stat - df as f64) / (2.0 * df as f64).sqrt();
+            let line = format!(
+                "binomial({n}, {p}): chi2 {stat:.0} on {df} df (z {z_chi:.2}), max cell |z| {z_max:.2}"
+            );
             eprintln!("{line}");
             if z_chi > 6.0 || z_max > 5.5 {
                 failures.push(line);

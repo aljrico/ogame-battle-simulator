@@ -1664,7 +1664,7 @@ fn resolve<const STEP: bool, const CURRENT: bool>(
     let absorption = pick(hull_hit, shield, dmg);
     let hull = pick(hull_hit, unit.hull - (dmg - shield), unit.hull);
     let shield_after = if STEP {
-        pick(hull_hit, 100, (unit.shield + lost).min(100))
+        pick(hull_hit, 100, unit.shield.saturating_add(lost).min(100))
     } else {
         pick(hull_hit, 0, (shield - dmg).to_bits())
     };
