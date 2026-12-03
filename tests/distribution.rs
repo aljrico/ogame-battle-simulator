@@ -262,8 +262,8 @@ fn targeted() -> Vec<(&'static str, Battle, Rules)> {
     ]
 }
 
-/// Battles big enough for the paths small ones never take: rapid-fire volleys counted by
-/// generation, binomials large enough for BTPE, thousands of fodder slots, and dozens of hits
+/// Battles big enough for the paths small ones never take: large rapid-fire volleys,
+/// binomials large enough for BTPE, thousands of fodder slots, and dozens of hits
 /// on each unit. They run fewer times, since the reference engine walks every shot.
 fn large() -> Vec<(&'static str, Battle, Rules)> {
     let d = Rules::default;
@@ -297,6 +297,14 @@ fn large() -> Vec<(&'static str, Battle, Rules)> {
             // as destroyed. The gemini-xhigh engine kept such units alive (stage 5c).
             battle(&[(204, 1300)], &[(210, 30), (408, 170)], 0.0),
             rules_variant(6),
+        ),
+        (
+            "bucketed probes need exactly two hits",
+            battle(&[(204, 5_000)], &[(210, 2_500), (408, 170)], 0.0),
+            Rules {
+                max_rounds: 1,
+                ..rules_variant(6)
+            },
         ),
     ]
 }

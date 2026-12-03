@@ -90,38 +90,37 @@ fn variants() -> Vec<(&'static str, Rules)> {
     ]
 }
 
-/// (scenario, rules variant, hash of every outcome). Stage 5b changed every hash but the
-/// instant battle's: the volley sampler draws its random numbers in a different order than
-/// the per-unit engine, with the same outcome distribution ().
+/// (Scenario, rules variant, hash of every outcome). Stage 6 draws rapid-fire totals
+/// and target occupancies in a new order. The three instant outcomes use the old stream.
 const EXPECTED: &[(&str, &str, u64)] = &[
-    ("small", "default", 0x4ec9ef430e4ecc74),
-    ("small", "no-steps", 0x15b5f1a9182b494c),
-    ("small", "float-steps", 0x4ec9ef430e4ecc74),
-    ("small", "float-classic", 0x33a56c4fdd07581a),
-    ("mid", "default", 0x2beb96d611b02c7c),
-    ("mid", "no-steps", 0xc48ac1c9ee52fe0b),
-    ("mid", "float-steps", 0x4d142f2fed8980ad),
-    ("mid", "float-classic", 0x66a170e484623233),
-    ("huge", "default", 0x3d5c0be177a7a38c),
-    ("huge", "no-steps", 0xdc1930160f4f7a17),
-    ("huge", "float-steps", 0x3d5c0be177a7a38c),
-    ("huge", "float-classic", 0xe784d223efe724dd),
-    ("fodder", "default", 0xe750c39a3c2d498a),
-    ("fodder", "no-steps", 0xe750c39a3c2d498a),
-    ("fodder", "float-steps", 0xe750c39a3c2d498a),
-    ("fodder", "float-classic", 0x3611f6b1662a7aeb),
-    ("probes", "default", 0x3909e134b349c0b3),
-    ("probes", "no-steps", 0x3909e134b349c0b3),
-    ("probes", "float-steps", 0x10325766fb359b42),
-    ("probes", "float-classic", 0x10325766fb359b42),
-    ("mixed", "default", 0xeef33350b4861dba),
-    ("mixed", "no-steps", 0xf6986f6e74a01889),
-    ("mixed", "float-steps", 0x877b5ddc78396237),
-    ("mixed", "float-classic", 0xfdba34e13e43f692),
+    ("small", "default", 0x670db92f8505731f),
+    ("small", "no-steps", 0xfcc494ebf7faa489),
+    ("small", "float-steps", 0x670db92f8505731f),
+    ("small", "float-classic", 0xa8be966016ecb2a1),
+    ("mid", "default", 0xd79d8530fa51434c),
+    ("mid", "no-steps", 0xb3353e8f3536a346),
+    ("mid", "float-steps", 0xba372cb6b8a360e7),
+    ("mid", "float-classic", 0xef9d5cd126700d23),
+    ("huge", "default", 0x909ebf6f178a0569),
+    ("huge", "no-steps", 0xf57b89d77c13afed),
+    ("huge", "float-steps", 0x909ebf6f178a0569),
+    ("huge", "float-classic", 0x071b13ce6ffd8137),
+    ("fodder", "default", 0xfb5b0a189fbb6afb),
+    ("fodder", "no-steps", 0x7d5633aa6c45174b),
+    ("fodder", "float-steps", 0xfb5b0a189fbb6afb),
+    ("fodder", "float-classic", 0x5ef813319ec61059),
+    ("probes", "default", 0xcf0239ca0ba5a2bf),
+    ("probes", "no-steps", 0xcf0239ca0ba5a2bf),
+    ("probes", "float-steps", 0xe478ae4429c92873),
+    ("probes", "float-classic", 0xe478ae4429c92873),
+    ("mixed", "default", 0x6fa417ddb8b0c625),
+    ("mixed", "no-steps", 0x5619f2572236a200),
+    ("mixed", "float-steps", 0xafb1e239079e8712),
+    ("mixed", "float-classic", 0x72c6af7e43b3af32),
     ("instant", "default", 0x47ec45f602ef52e4),
     ("instant", "no-steps", 0x47ec45f602ef52e4),
     ("instant", "float-steps", 0x47ec45f602ef52e4),
-    ("instant", "float-classic", 0xbe140fb6265c4d5f),
+    ("instant", "float-classic", 0xc5a9a52cbfe4c72f),
 ];
 
 /// The outcomes of the stage 4 per-unit engine (commit `4eb1b9a`), frozen.

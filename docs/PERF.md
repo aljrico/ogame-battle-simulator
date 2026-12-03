@@ -833,3 +833,88 @@ On the final commit: `cargo fmt --check`; `cargo clippy --all-targets -- -D warn
 - **Make "lost resources per side" value-weighted**, so one rare loss can't swing it.
 - **A negative-binomial sampler** in place of one geometric per rapid-fire unit, for the small-battle regression (stage 5b's idea; Gemini's gamma–Poisson one passed its test here).
 - The stage 4 ideas still stand, led by per-unit effective stats in the fixtures and a WASM benchmark.
+
+## Stage 6 — halve every fight class
+
+Branch `sim-iter`, baseline `07951b0`. The corpus grew to 193 battles, including 15 fights. The baseline binaries were built with stable Rust before editing and saved in `target/stage6/`.
+
+The sandbox denied `kern.clockrate` to `/usr/bin/time -l`. Darwin's `proc_pid_rusage(RUSAGE_INFO_V4)` returned per-process hardware cycles and retired instructions after each child exited and before it was reaped. The serial workloads use `obs --serial` and the corpus uses 12 Rayon threads. Each final comparison uses five alternating runs of each binary and reports the minimum independently.
+
+### Baseline accuracy
+
+`validate fixtures/battles --runs 1000 --seeds 5`, mean ± standard deviation over seeds 1–5.
+
+| Stratum | Winner | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| All (193) | 99.5% | 99.1±0.0% | 0.935±0.000 | 98.4±0.8% | 0.2% | 18.1±0.3% | 0.520±0.003 | 0.987±0.000 | 0.673±0.003 | 90.4±0.2% |
+| Fight (15) | 93.3% | 87.9±0.2% | 0.925±0.001 | 98.2±0.9% | 0.2% | 18.1±0.3% | 0.520±0.003 | 0.835±0.001 | 0.673±0.003 | 90.4±0.2% |
+
+### Trial rounds
+
+Dry runs used two interleaved pairs to eliminate slower variants. These are exploratory timings.
+
+| Workload | All states bucketed, before → after | With a per-unit tail, before → after |
+|---|---:|---:|
+| small | 572.4 → 758.8 M | 512.5 → 554.1 M |
+| mid | 576.7 → 2,042.8 M | 546.4 → 602.8 M |
+| huge | 521.6 → 365.8 M | 503.9 → 222.3 M |
+| fodder | 209.0 → 162.8 M | 204.9 → 55.1 M |
+| corpus | 41.26 → 19.97 G | — |
+
+The first bucket-only trial spent too much time splitting volleys across rare states and sorting their results. Moving rare states into a dense per-unit tail and using ordinary ordered shots for sparse volleys recovered that cost. Apple’s `sample` could not attach in the sandbox, so the baseline was sampled in-process with a profiling timer. Small fights spent most samples in `fire` and the allocator. The mid-size bucket build spent roughly 40% of samples in the binomial sampler or its math helpers.
+
+The next trial sampled rapid-fire totals with the gamma–Poisson form of the negative binomial and reused outcome storage in the serial CLI summary. With the earlier bucket thresholds it measured small 529.3 → 587.4 M, mid 576.0 → 579.6 M, huge 508.3 → 226.7 M, and fodder 201.8 → 46.0 M. Sweeping the thresholds then gave about 0.87× on small with dense units, and 0.76× on mid with a larger per-unit tail. Thin buckets paid more to split a volley than to resolve its hits individually.
+
+Compact dense slots recovered more of the small and mid workload. Dead slots keep their share of each volley. When wipe timing is irrelevant, one binomial first removes shots at slots already dead when the volley began. Sparse buckets use a per-unit tail and identical large states stay counted. An experimental shield-transition lookup helped mid slightly and slowed small. A specialized hull-hit loop with geometric skipping helped small about 1% and slowed mid. Both variants were removed.
+
+### Final speed
+
+Minimum of five interleaved per-process cycle measurements. The target is an after/before ratio of at most 0.50 on each row.
+
+| Workload | 07951b0 cycles | Stage 6 cycles | After / before | Target |
+|---|---:|---:|---:|---|
+| small ×20,000, 1 thread | 500,982,125 | 364,267,962 | 0.7271 | Missed |
+| mid ×400, 1 thread | 545,159,243 | 369,805,338 | 0.6783 | Missed |
+| huge ×60, 1 thread | 490,722,569 | 191,510,747 | 0.3903 | Met |
+| fodder ×24, 1 thread | 195,401,733 | 32,810,603 | 0.1679 | Met |
+| corpus, 1,000 runs, 12 threads | 42,412,038,825 | 8,476,396,162 | 0.1999 | Met |
+
+`cargo bench --bench sim` point estimates, from separate runs before and after the code changes. The cycle table above is the interleaved comparison. Criterion did not resolve a change in parallel small; the prepare estimate rose in this run.
+
+| Criterion benchmark | 07951b0 | Stage 6 |
+|---|---:|---:|
+| single/small | 8.2294 µs | 6.3760 µs |
+| single/mid | 452.15 µs | 392.28 µs |
+| single/huge | 2.7505 ms | 1.3589 ms |
+| single/fodder | 2.6500 ms | 413.31 µs |
+| parallel/small | 31.308 ms | 35.895 ms |
+| parallel/mid | 174.74 ms | 143.96 ms |
+| parallel/huge | 567.41 ms | 208.81 ms |
+| parallel/huge/100 | 54.209 ms | 21.937 ms |
+| parallel/fodder | 115.92 ms | 21.448 ms |
+| prepare/huge | 1.8762 µs | 2.5756 µs |
+
+### Final accuracy
+
+Same corpus and seeds 1–5 as the baseline above. Round inclusion remains 100% in both strata. The all-battle report winner agrees in 99.5% and the fight score remains 0.835. The mean two-sided p-values for round losses and round logs move by at most 0.001.
+
+| Stratum | Winner | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| All (193) | 99.5% | 99.1±0.0% | 0.934±0.001 | 98.6±0.4% | 0.2% | 18.3±0.1% | 0.521±0.001 | 0.987±0.000 | 0.673±0.002 | 90.7±0.2% |
+| Fight (15) | 93.3% | 88.0±0.3% | 0.924±0.001 | 98.3±0.4% | 0.2% | 18.3±0.1% | 0.521±0.001 | 0.835±0.001 | 0.673±0.002 | 90.7±0.2% |
+
+On seeds 6–15, per-round kill coverage was 90.7±0.3% on both engines. The 0.3 percentage point increase on seeds 1–5 matches the baseline's own shift between the two seed sets. For the fight stratum over seeds 6–15, the weighted round error was 18.4±0.3% → 18.1±0.2%, round-log p 0.520±0.002 → 0.522±0.003, and score 0.834±0.001 → 0.835±0.001.
+
+### Distribution and reproducibility
+
+Each large target state gets its multinomial share of a volley. Conditional on that shot count, independent Poisson occupancy conditioned on its total is multinomial. Uniform additions or uniform removal of existing shots preserve the multinomial law at the corrected total. The engine tracks each survivor's hit depth and uses the existing shield and hull transition, including destruction at hull exactly zero. For volleys that can interrupt rapid fire, a batch of fewer shots than living targets cannot wipe a group. The remaining shots preserve the index of the last kill for the existing wipe reconstruction.
+
+The negative binomial draws the total number of continued shots before the volley completes. The stopped and continued counts then split independently over their respective target weights, as in stage 5b. This changes when the engine draws random numbers. Occupancy batches, dead-slot thinning and the dense layout also assign draws in a new order. The 25 simulation hashes were re-pinned, the three instant hashes match `07951b0`, and the stage 4 oracle still reproduces all 28 of its hashes. The rules are the same. As in earlier stages, reordered floating-point sums can differ in their last bits.
+
+The sampler tests compare Poisson and negative binomial samples with their exact PMFs, including a negative-binomial zero cell near 4 × 10⁻⁵. Occupancy tests enumerate small joint histograms and compare occupied counts and maximum load with exact PMFs across the sampler switches. A new oracle case exercises bucketed groups whose hull lands exactly on zero with explosions disabled.
+
+The 25× distribution run checked 42 battles and 1,710 fields against the per-unit oracle. Its smallest p-value was 1.24 × 10⁻⁴. Formatting, both all-target Clippy invocations, the default test suite, the anonymizer tests and the no-default-feature WASM library build passed. JSON-dependent property tests are gated with their feature so the no-default-feature all-target check can compile the engine tests.
+
+### Next ideas
+
+Small and mid still spend most sampled time resolving dense shots. Test a shared occupancy proposal for the distinct states in a dense target group and recover the last-kill position from the conditional shot order. That could batch more short volleys while keeping the existing stop rule.

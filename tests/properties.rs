@@ -6,6 +6,7 @@ mod common;
 
 use common::reference;
 use ogame_battle_simulator::engine::Error;
+#[cfg(feature = "json")]
 use ogame_battle_simulator::json::BattleJson;
 use ogame_battle_simulator::{
     data, Battle, BounceRule, ExplosionCheck, Fleet, Outcome, Prepared, Rng, Rules, Side,
@@ -381,6 +382,7 @@ proptest! {
     /// Stage 4 #2: typos are errors, not confident wrong answers ("unit" for "units" gave an
     /// empty fleet, an unknown tech key gave 0%). Any one-character change to a key of a
     /// valid battle is rejected.
+    #[cfg(feature = "json")]
     #[test]
     fn misspelled_keys_are_rejected(key in 0usize..6, pos in 0usize..8, ch in prop::char::range('a', 'z')) {
         let keys = ["attackers", "defenders", "techPct", "units", "109", "111"];
@@ -468,6 +470,7 @@ proptest! {
 }
 
 /// A battle report as `validate` reads it: one round, the given round-1 strengths and kills.
+#[cfg(feature = "json")]
 fn report(att: u64, def: u64, a_strength: f64, killed_a: u64, killed_d: u64) -> String {
     let winner = match (killed_a == att, killed_d == def) {
         (false, true) => "attacker",
@@ -483,6 +486,7 @@ fn report(att: u64, def: u64, a_strength: f64, killed_a: u64, killed_d: u64) -> 
     )
 }
 
+#[cfg(feature = "json")]
 proptest! {
     #![proptest_config(config(8))]
 
@@ -545,6 +549,7 @@ fn every_cost_is_a_multiple_of_100() {
 }
 
 /// Stage 2 #7: `validate` succeeds on zero battles. It exits 1 when nothing is selected.
+#[cfg(feature = "json")]
 #[test]
 fn validate_fails_when_no_battle_is_selected() {
     let dir = std::env::temp_dir().join(format!("validate-empty-{}", std::process::id()));
@@ -571,6 +576,7 @@ fn validate_fails_when_no_battle_is_selected() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(feature = "json")]
 proptest! {
     #![proptest_config(config(12))]
 

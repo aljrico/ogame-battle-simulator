@@ -13,6 +13,31 @@ pub fn run_serial(prep: &Prepared, runs: u64, seed: u64) -> Vec<Outcome> {
         .collect()
 }
 
+/// Summarize a serial batch, reusing the outcome buffers between runs.
+pub fn summarize_serial(prep: &Prepared, runs: u64, seed: u64) -> (Summary, u64) {
+    let mut shots = 0;
+    let summary = Summary::collect(prep, runs as usize, |record| {
+        let mut add = |out: &Outcome| {
+            shots += out
+                .round_stats
+                .iter()
+                .map(|r| r.attacker.hits + r.defender.hits)
+                .sum::<u64>();
+            record(out);
+        };
+        if runs > 0 {
+            let mut sim = Simulator::new();
+            let mut out = sim.run(prep, &mut Rng::for_run(seed, 0));
+            add(&out);
+            for i in 1..runs {
+                sim.run_into(prep, &mut Rng::for_run(seed, i), &mut out);
+                add(&out);
+            }
+        }
+    });
+    (summary, shots)
+}
+
 /// Simulate `runs` battles, in parallel when the `parallel` feature is on.
 pub fn run(prep: &Prepared, runs: u64, seed: u64) -> Vec<Outcome> {
     run_with(prep, runs, seed, Simulator::new)
@@ -135,52 +160,57 @@ pub struct Summary {
 
 impl Summary {
     pub fn new(prep: &Prepared, outcomes: &[Outcome]) -> Self {
-        let n = outcomes.len().max(1) as f64;
-        let share = |w: Winner| outcomes.iter().filter(|o| o.winner == w).count() as f64 / n;
+        Self::collect(prep, outcomes.len(), |record| {
+            outcomes.iter().for_each(record);
+        })
+    }
+
+    fn collect(prep: &Prepared, runs: usize, visit: impl FnOnce(&mut dyn FnMut(&Outcome))) -> Self {
+        let n = runs.max(1) as f64;
         let max_rounds = prep.rules().max_rounds as usize;
         let mut counts = vec![0usize; max_rounds + 1];
-        for o in outcomes {
-            counts[(o.rounds as usize).min(max_rounds)] += 1;
-        }
-        let rounds = counts.iter().map(|&c| c as f64 / n).collect();
-        let per_group = |f: &dyn Fn(&Outcome, usize) -> u64| -> Vec<Dist> {
-            (0..prep.groups().len())
-                .map(|g| Dist::new(outcomes.iter().map(|o| f(o, g) as f64).collect()))
-                .collect()
+        let mut wins = [0usize; 3];
+        let mut instant = 0;
+        let groups = prep.groups().len();
+        let samples = || {
+            (0..groups)
+                .map(|_| Vec::with_capacity(runs))
+                .collect::<Vec<_>>()
         };
+        let mut killed = samples();
+        let mut repaired = samples();
+        let mut lost_attacker = Vec::with_capacity(runs);
+        let mut lost_defender = Vec::with_capacity(runs);
+        let mut debris = Vec::with_capacity(runs);
+        let mut moon_chance = Vec::with_capacity(runs);
+        visit(&mut |o| {
+            counts[(o.rounds as usize).min(max_rounds)] += 1;
+            wins[o.winner as usize] += 1;
+            instant += o.instant as usize;
+            for (i, (k, r)) in killed.iter_mut().zip(&mut repaired).enumerate() {
+                k.push(o.killed[i] as f64);
+                r.push(o.repaired[i] as f64);
+            }
+            lost_attacker.push(o.lost_value(prep, Side::Attacker));
+            lost_defender.push(o.lost_value(prep, Side::Defender));
+            let total = o.debris(prep).iter().sum();
+            debris.push(total);
+            moon_chance.push(Outcome::moon_chance_from_total(prep, total) as f64);
+        });
+        let rounds = counts.iter().map(|&c| c as f64 / n).collect();
         Summary {
-            runs: outcomes.len(),
-            attacker_wins: share(Winner::Attacker),
-            defender_wins: share(Winner::Defender),
-            draws: share(Winner::Draw),
+            runs,
+            attacker_wins: wins[Winner::Attacker as usize] as f64 / n,
+            defender_wins: wins[Winner::Defender as usize] as f64 / n,
+            draws: wins[Winner::Draw as usize] as f64 / n,
             rounds,
-            killed: per_group(&|o, g| o.killed[g]),
-            repaired: per_group(&|o, g| o.repaired[g]),
-            lost_attacker: Dist::new(
-                outcomes
-                    .iter()
-                    .map(|o| o.lost_value(prep, Side::Attacker))
-                    .collect(),
-            ),
-            lost_defender: Dist::new(
-                outcomes
-                    .iter()
-                    .map(|o| o.lost_value(prep, Side::Defender))
-                    .collect(),
-            ),
-            debris: Dist::new(
-                outcomes
-                    .iter()
-                    .map(|o| o.debris(prep).iter().sum())
-                    .collect(),
-            ),
-            moon_chance: Dist::new(
-                outcomes
-                    .iter()
-                    .map(|o| o.moon_chance(prep) as f64)
-                    .collect(),
-            ),
-            instant: outcomes.iter().filter(|o| o.instant).count() as f64 / n,
+            killed: killed.into_iter().map(Dist::new).collect(),
+            repaired: repaired.into_iter().map(Dist::new).collect(),
+            lost_attacker: Dist::new(lost_attacker),
+            lost_defender: Dist::new(lost_defender),
+            debris: Dist::new(debris),
+            moon_chance: Dist::new(moon_chance),
+            instant: instant as f64 / n,
         }
     }
 
@@ -201,5 +231,31 @@ impl Summary {
             }
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_summary_matches_retained_outcomes() {
+        let prep = Prepared::new(&crate::scenarios::small(), &crate::Rules::default()).unwrap();
+        for runs in [0, 100] {
+            let outcomes = run_serial(&prep, runs, 91);
+            let (summary, shots) = summarize_serial(&prep, runs, 91);
+            assert_eq!(
+                format!("{summary:?}"),
+                format!("{:?}", Summary::new(&prep, &outcomes))
+            );
+            assert_eq!(
+                shots,
+                outcomes
+                    .iter()
+                    .flat_map(|o| &o.round_stats)
+                    .map(|r| r.attacker.hits + r.defender.hits)
+                    .sum::<u64>()
+            );
+        }
     }
 }

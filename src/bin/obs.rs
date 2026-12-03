@@ -120,13 +120,18 @@ fn main() -> ExitCode {
     };
 
     let t0 = Instant::now();
-    let outcomes = if serial {
-        mc::run_serial(&prep, runs, seed)
+    let (s, shots) = if serial {
+        mc::summarize_serial(&prep, runs, seed)
     } else {
-        mc::run(&prep, runs, seed)
+        let outcomes = mc::run(&prep, runs, seed);
+        let shots = outcomes
+            .iter()
+            .flat_map(|o| &o.round_stats)
+            .map(|r| r.attacker.hits + r.defender.hits)
+            .sum();
+        (Summary::new(&prep, &outcomes), shots)
     };
     let secs = t0.elapsed().as_secs_f64();
-    let s = Summary::new(&prep, &outcomes);
     // Buffered, so a closed pipe (`obs ... | head`) ends quietly instead of panicking.
     let mut out = String::new();
 
@@ -147,11 +152,6 @@ fn main() -> ExitCode {
         prep.total_units(Side::Defender),
         short(prep.strength(Side::Defender)),
     ).unwrap();
-    let shots: u64 = outcomes
-        .iter()
-        .flat_map(|o| &o.round_stats)
-        .map(|r| r.attacker.hits + r.defender.hits)
-        .sum();
     let per_run = shots as f64 / runs as f64;
     writeln!(
         out,
