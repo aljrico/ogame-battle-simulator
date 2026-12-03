@@ -23,7 +23,7 @@ pub fn binomial(rng: &mut Rng, n: u64, p: f64) -> u64 {
     }
     // Symmetric in p ↔ 1 − p: sample the side with the smaller mean.
     let (q, flip) = if p > 0.5 { (1.0 - p, true) } else { (p, false) };
-    let k = if n as f64 * q < 10.0 {
+    let k = if n as f64 * q < 20.0 {
         binv(rng, n, q)
     } else {
         btpe(rng, n, q)

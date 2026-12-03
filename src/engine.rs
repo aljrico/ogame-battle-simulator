@@ -330,6 +330,11 @@ struct Pair {
     /// Every hit on a living unit bounces whatever its state: no damage, or (bouncing off the
     /// maximum shield) less than 1% of it.
     always_bounces: bool,
+    /// Every hit on a living unit destroys it whatever its state ([`one_hit_kills`]).
+    kills: bool,
+    /// A few hits destroy a fresh unit or bring it into explosion range, so what a shot does
+    /// is hard to predict ([`dense_hits`]). Only a choice of code path.
+    swift: bool,
 }
 
 impl Volley {
@@ -351,6 +356,8 @@ impl Volley {
                     lost,
                     always_bounces: s.damage <= 0.0
                         || (rules.bounce == BounceRule::MaxShield && s.damage < g.bounce_below),
+                    kills: one_hit_kills(s.damage, g),
+                    swift: hits_to_matter(s.damage, g, rules) <= 3,
                 });
             }
         }
@@ -360,6 +367,36 @@ impl Volley {
             .collect();
         Volley { pairs, chains }
     }
+}
+
+/// Whether a hit of `dmg` destroys a unit of `g` in any state: it is [`strike`] on a fresh
+/// unit, which the hit must reach through the full shield and leave with no hull. A unit
+/// that has taken hits holds at most the full shield and hull, and floating-point subtraction
+/// is monotone, so the same hit reaches its hull (it is above the full shield, so it can't
+/// bounce either) and leaves it no hull.
+fn one_hit_kills(dmg: f64, g: &Group) -> bool {
+    dmg > g.shield && g.hull - (dmg - g.shield) <= 0.0
+}
+
+/// Roughly how many hits in a row a fresh unit of `g` takes from `dmg` before one can destroy
+/// it, up to 8 (`u32::MAX` beyond). Only picks a code path, so it ignores bounces.
+fn hits_to_matter(dmg: f64, g: &Group, rules: &Rules) -> u32 {
+    let (mut hull, mut shield) = (g.hull, g.shield);
+    for h in 1..=8 {
+        if dmg > shield {
+            hull -= dmg - shield;
+            shield = 0.0;
+        } else if rules.shield_step && g.shield > 0.0 {
+            let lost = (dmg * 100.0 / g.shield).floor();
+            shield = (shield - lost * g.shield / 100.0).max(0.0);
+        } else {
+            shield -= dmg;
+        }
+        if hull <= 0.0 || hull < g.explode_below_hull {
+            return h;
+        }
+    }
+    u32::MAX
 }
 
 fn instant_winner(att: &[Group], def: &[Group], rules: &Rules) -> Option<Winner> {
@@ -567,6 +604,11 @@ struct GroupState {
 // Smaller groups are cheaper to update in a compact per-unit array.
 const BUCKET_MIN: u64 = 2_048;
 const TAIL_MAX: u64 = 192;
+/// A volley with at least this many shots per living unit of a group held unit by unit is
+/// counted first and then applied unit by unit ([`counted_hits`]).
+const COUNTED_MIN: u64 = 3;
+/// Shots per slot in one chunk of [`fodder_hits`] and [`counted_hits`].
+const CHUNK_PER_SLOT: u64 = 4;
 
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
@@ -683,6 +725,9 @@ struct VolleyScratch {
 
 #[derive(Debug, Default, Clone)]
 struct BucketScratch {
+    /// Per slot of a group held unit by unit: the shots of one chunk of a volley on it
+    /// ([`counted_hits`]), or the first such shot ([`fodder_hits`]).
+    hits: Vec<u32>,
     next: Vec<Bucket>,
     counts: Vec<u64>,
     occupancy: Vec<(u64, u64)>,
@@ -967,7 +1012,12 @@ fn fire<const STEP: bool>(
                         &mut scratch.bucket,
                     );
                     targets.alive -= before - state.alive;
-                    wipe
+                    // Only a volley that can wipe out the side needs its wiping shot.
+                    if track_wipe {
+                        wipe
+                    } else {
+                        0
+                    }
                 };
             }
             let drawn = count + scratch.conts.iter().sum::<u64>();
@@ -1004,6 +1054,7 @@ fn bucket_batch<const STEP: bool>(
         next,
         counts,
         occupancy,
+        ..
     } = scratch;
     next.clear();
     let mut killed = 0;
@@ -1145,33 +1196,91 @@ fn take_shots<const STEP: bool>(
         } else {
             (n, s.start)
         };
-        let wipe = if rules.bounce == BounceRule::MaxShield {
-            dense_hits::<STEP, false>(
+        let units = &mut buckets.tail;
+        let current = rules.bounce == BounceRule::CurrentShield;
+        let wipe = if pair.kills && 4 * shots >= slots {
+            fodder_hits::<STEP>(
                 shots,
                 slots,
-                dmg,
-                pair,
                 s,
-                &mut buckets.tail,
-                g,
+                units,
                 table,
-                rules,
                 rng,
                 absorbed,
+                track_wipe,
+                &mut scratch.hits,
             )
-        } else {
+        } else if !track_wipe && shots >= COUNTED_MIN * s.alive {
+            if current {
+                counted_hits::<STEP, true>(
+                    shots,
+                    slots,
+                    dmg,
+                    pair,
+                    s,
+                    units,
+                    g,
+                    table,
+                    rules,
+                    rng,
+                    absorbed,
+                    &mut scratch.hits,
+                )
+            } else {
+                counted_hits::<STEP, false>(
+                    shots,
+                    slots,
+                    dmg,
+                    pair,
+                    s,
+                    units,
+                    g,
+                    table,
+                    rules,
+                    rng,
+                    absorbed,
+                    &mut scratch.hits,
+                )
+            }
+        } else if !pair.swift {
+            if current {
+                ordered_hits::<STEP, true>(
+                    shots, slots, dmg, pair, s, units, g, table, rules, rng, absorbed,
+                )
+            } else {
+                ordered_hits::<STEP, false>(
+                    shots, slots, dmg, pair, s, units, g, table, rules, rng, absorbed,
+                )
+            }
+        } else if current {
             dense_hits::<STEP, true>(
                 shots,
                 slots,
                 dmg,
                 pair,
                 s,
-                &mut buckets.tail,
+                units,
                 g,
                 table,
                 rules,
                 rng,
                 absorbed,
+                &mut scratch.hits,
+            )
+        } else {
+            dense_hits::<STEP, false>(
+                shots,
+                slots,
+                dmg,
+                pair,
+                s,
+                units,
+                g,
+                table,
+                rules,
+                rng,
+                absorbed,
+                &mut scratch.hits,
             )
         };
         buckets.tail.truncate(s.alive as usize);
@@ -1429,8 +1538,279 @@ fn hits_until_wipe(count: u64, rng: &mut Rng, scratch: &mut VolleyScratch) -> u6
     }
 }
 
+/// The shots of a volley on a group held unit by unit, in firing order (sections 3.3 to 3.5).
+/// Slots at `units.len()` and above are dead. A unit destroyed by this volley stays in its
+/// slot with no hull, so later shots at it change nothing, and leaves at the end.
+///
+/// Every shot is resolved without branching on the target's state (whether it lives, its hull
+/// is hit, it is destroyed or must roll, and how the roll goes all vary from shot to shot and
+/// would be mispredicted): each shot draws an explosion roll whether it needs one or not, and
+/// the new state is selected. An unused roll is an independent draw thrown away, so the law is
+/// the per-unit engine's.
+///
+/// Returns the shot (1-based) that destroyed the group's last unit, or 0.
 #[allow(clippy::too_many_arguments)]
 fn dense_hits<const STEP: bool, const CURRENT: bool>(
+    shots: u64,
+    slots: u64,
+    dmg: f64,
+    pair: &Pair,
+    s: &mut GroupState,
+    units: &mut Vec<Unit>,
+    g: &Group,
+    table: &ShieldTable,
+    rules: &Rules,
+    rng: &mut Rng,
+    absorbed: &mut f64,
+    killed_at: &mut Vec<u32>,
+) -> u64 {
+    let alive = s.alive as usize;
+    let len = units.len();
+    debug_assert_eq!(len, alive);
+    // One destroyed unit past the end takes every shot at a dead slot.
+    units.push(Unit {
+        hull: 0.0,
+        shield: units.first().map_or(0, |u| u.shield),
+    });
+    killed_at.clear();
+    killed_at.resize(alive, 0);
+    let every_hit = rules.explosion == ExplosionCheck::EveryHit;
+    let mut sum = 0.0;
+    let mut killed = 0;
+    let mut wipe = 0;
+    let mut local = rng.clone();
+    for j in 1..=shots {
+        let slot = local.below(slots).min(len as u64) as usize;
+        let roll = local.next_f64();
+        let unit = units[slot];
+        let live = unit.hull > 0.0;
+        let (next, absorption, dies) =
+            resolve::<STEP, CURRENT>(unit, dmg, pair.lost, g, table, every_hit, roll);
+        units[slot] = next;
+        sum += std::hint::select_unpredictable(live, absorption, 0.0);
+        killed_at[killed.min(alive - 1)] = slot as u32;
+        killed += (live & dies) as usize;
+        if killed == alive {
+            wipe = j;
+            break;
+        }
+    }
+    *rng = local;
+    *absorbed += sum;
+    units.pop();
+    if killed == alive {
+        units.clear();
+    } else if killed > 0 {
+        if killed * 16 >= alive {
+            units.retain(|u| u.hull > 0.0);
+        } else {
+            let dead = &mut killed_at[..killed];
+            dead.sort_unstable_by(|a, b| b.cmp(a));
+            for &i in dead.iter() {
+                units.swap_remove(i as usize);
+            }
+        }
+    }
+    s.alive = (alive - killed) as u64;
+    wipe
+}
+
+/// A hit of `dmg` on `unit` ([`hit`] and [`strike`], computed without branches): the new
+/// state, what the shield absorbed, and whether the unit is destroyed, given the uniform `roll`
+/// for an explosion (section 3.5). A destroyed unit is left with no hull. On a unit that was
+/// already destroyed the result is meaningless and must be discarded.
+#[inline(always)]
+fn resolve<const STEP: bool, const CURRENT: bool>(
+    unit: Unit,
+    dmg: f64,
+    lost: u64,
+    g: &Group,
+    table: &ShieldTable,
+    every_hit: bool,
+    roll: f64,
+) -> (Unit, f64, bool) {
+    use std::hint::select_unpredictable as pick;
+    let shield = unit_shield::<STEP>(&unit, table);
+    // Section 3.4, under `BounceRule::CurrentShield`: the shield takes the shot without loss.
+    // (Under `MaxShield` the pair always bounces or never does, and `take_shots` handles it.)
+    let bounce = CURRENT & (dmg < shield * 0.01);
+    let hull_hit = dmg > shield;
+    let absorption = pick(hull_hit, shield, dmg);
+    let hull = pick(hull_hit, unit.hull - (dmg - shield), unit.hull);
+    let shield_after = if STEP {
+        pick(hull_hit, 100, (unit.shield + lost).min(100))
+    } else {
+        pick(hull_hit, 0, (shield - dmg).to_bits())
+    };
+    let rolls = (every_hit | hull_hit) & (hull < g.explode_below_hull);
+    let dies = !bounce & ((hull <= 0.0) | (rolls & (roll < 1.0 - hull * g.inv_hull)));
+    let next = Unit {
+        hull: pick(dies, 0.0, hull),
+        shield: shield_after,
+    };
+    (pick(bounce, unit, next), absorption, dies)
+}
+
+/// The shots of a volley on a group held unit by unit, one chunk of about `CHUNK_PER_SLOT`
+/// shots per slot at a time, so a volley much larger than the group stops soon after the group
+/// is gone. Within a chunk the shots are only counted per slot; the slot numbers are drawn in
+/// the order the shots are fired.
+fn chunk_size(left: u64, slots: u64) -> u64 {
+    left.min(slots.saturating_mul(CHUNK_PER_SLOT).max(64))
+        .min(u32::MAX as u64 - 1)
+}
+
+/// [`dense_hits`] for a volley that can't wipe out the enemy side and puts several shots on
+/// each living unit (section 3.3). Every shot picks its slot uniformly whatever the targets'
+/// states, and a unit's hits act on nothing but that unit, so within a volley a unit's fate
+/// depends only on how many of the volley's shots hit it. The shots of a chunk are counted per
+/// slot, then each living unit takes its own hits in order, rolling for an explosion after each
+/// one as the per-unit engine does (sections 3.4 and 3.5). Hits after the one that destroyed a
+/// unit, and shots at dead slots, change nothing. Units hit in a later chunk take those hits
+/// after the earlier ones, so each unit still takes its hits in firing order.
+#[allow(clippy::too_many_arguments)]
+fn counted_hits<const STEP: bool, const CURRENT: bool>(
+    shots: u64,
+    slots: u64,
+    dmg: f64,
+    pair: &Pair,
+    s: &mut GroupState,
+    units: &mut [Unit],
+    g: &Group,
+    table: &ShieldTable,
+    rules: &Rules,
+    rng: &mut Rng,
+    absorbed: &mut f64,
+    hits: &mut Vec<u32>,
+) -> u64 {
+    let mut left = shots;
+    let mut sum = 0.0;
+    while left > 0 && s.alive > 0 {
+        let chunk = chunk_size(left, slots);
+        left -= chunk;
+        hits.clear();
+        hits.resize(slots as usize, 0);
+        if slots == 1 {
+            hits[0] = chunk as u32;
+        } else {
+            for _ in 0..chunk {
+                hits[rng.below(slots) as usize] += 1;
+            }
+        }
+        let alive = s.alive as usize;
+        let mut live = 0;
+        for i in 0..alive {
+            let mut unit = units[i];
+            let k = hits[i];
+            let dead = k > 0
+                && take_hits::<STEP, CURRENT>(
+                    &mut unit, k, dmg, pair.lost, g, table, rules, rng, &mut sum,
+                );
+            units[live] = unit;
+            live += !dead as usize;
+        }
+        s.alive = live as u64;
+    }
+    *absorbed += sum;
+    0
+}
+
+/// `k` hits in a row on one living unit. Returns whether one of them destroyed it.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn take_hits<const STEP: bool, const CURRENT: bool>(
+    unit: &mut Unit,
+    k: u32,
+    dmg: f64,
+    lost: u64,
+    g: &Group,
+    table: &ShieldTable,
+    rules: &Rules,
+    rng: &mut Rng,
+    sum: &mut f64,
+) -> bool {
+    for h in 0..k {
+        let shield = unit_shield::<STEP>(unit, table);
+        if CURRENT && dmg < shield * 0.01 {
+            // A bounce leaves the unit as it is (section 3.4), so the rest bounce too.
+            *sum += (k - h) as f64 * dmg;
+            return false;
+        }
+        let dead = match strike::<STEP>(unit, dmg, lost, g, shield, rules.explosion, sum) {
+            Hit::Destroyed => true,
+            Hit::Rolls => rng.next_f64() < 1.0 - unit.hull * g.inv_hull,
+            _ => false,
+        };
+        if dead {
+            return true;
+        }
+    }
+    false
+}
+
+/// [`dense_hits`] when every hit on a living unit destroys it (`Pair::kills`): a unit dies if
+/// any shot lands on it, and its shield absorbs what it held then, which the volley's earlier
+/// shots can't have changed (they would have destroyed it). So each slot only records the
+/// first shot that hit it. If the group is wiped out, the last of those first hits is the shot
+/// that destroyed its last unit, which `track_wipe` needs (see [`hits_until_wipe`]).
+#[allow(clippy::too_many_arguments)]
+fn fodder_hits<const STEP: bool>(
+    shots: u64,
+    slots: u64,
+    s: &mut GroupState,
+    units: &mut [Unit],
+    table: &ShieldTable,
+    rng: &mut Rng,
+    absorbed: &mut f64,
+    track_wipe: bool,
+    first: &mut Vec<u32>,
+) -> u64 {
+    let mut done = 0;
+    let mut sum = 0.0;
+    while done < shots {
+        let chunk = chunk_size(shots - done, slots);
+        first.clear();
+        first.resize(slots as usize, u32::MAX);
+        for j in 0..chunk as u32 {
+            let f = &mut first[rng.below(slots) as usize];
+            *f = (*f).min(j);
+        }
+        let alive = s.alive as usize;
+        let mut live = 0;
+        let mut last = 0;
+        for i in 0..alive {
+            let unit = units[i];
+            units[live] = unit;
+            let f = first[i];
+            let dead = f != u32::MAX;
+            sum += if dead {
+                unit_shield::<STEP>(&unit, table)
+            } else {
+                0.0
+            };
+            last = last.max(if dead { f } else { 0 });
+            live += !dead as usize;
+        }
+        s.alive = live as u64;
+        if live == 0 {
+            *absorbed += sum;
+            return if track_wipe {
+                done + last as u64 + 1
+            } else {
+                0
+            };
+        }
+        done += chunk;
+    }
+    *absorbed += sum;
+    0
+}
+
+/// The shots of a volley on a group held unit by unit, in firing order, branching on what each
+/// shot does. Cheaper than [`dense_hits`] when the branches are predictable: a pair that takes
+/// many hits to destroy a unit or bring it into explosion range.
+#[allow(clippy::too_many_arguments)]
+fn ordered_hits<const STEP: bool, const CURRENT: bool>(
     shots: u64,
     slots: u64,
     dmg: f64,
@@ -1700,6 +2080,8 @@ mod tests {
             rf,
             lost: 0,
             always_bounces: false,
+            kills: false,
+            swift: false,
         };
         let row = [pair(0.8), pair(0.0), pair(0.95), pair(0.5)];
         let slots = 60;
@@ -1806,6 +2188,552 @@ mod tests {
             same_law(&fast, &slow)
                 .map_err(|e| format!("{stops:?} {conts:?} {wiped_at:?}: {e}"))
                 .unwrap();
+        }
+    }
+
+    /// One volley's shots on one group held unit by unit, as the per-unit engine fires them:
+    /// a uniform slot per shot; a living unit takes the hit and rolls if it must; a destroyed
+    /// one keeps its slot and takes nothing. Returns (killed, absorbed, the shot that destroyed
+    /// the last unit or 0, survivors).
+    #[allow(clippy::too_many_arguments)]
+    fn shots_one_by_one<const STEP: bool>(
+        shots: u64,
+        slots: u64,
+        dmg: f64,
+        pair: &Pair,
+        units: &[Unit],
+        g: &Group,
+        table: &ShieldTable,
+        rules: &Rules,
+        rng: &mut Rng,
+    ) -> (u64, f64, u64, Vec<Unit>) {
+        let mut state: Vec<Option<Unit>> = units.iter().copied().map(Some).collect();
+        let (mut killed, mut absorbed, mut wipe) = (0, 0.0, 0);
+        for j in 1..=shots {
+            let slot = rng.below(slots) as usize;
+            if let Some(Some(unit)) = state.get_mut(slot) {
+                if shot_kills::<STEP>(unit, dmg, pair.lost, g, table, rules, rng, &mut absorbed) {
+                    state[slot] = None;
+                    killed += 1;
+                    if killed == units.len() as u64 {
+                        wipe = j;
+                    }
+                }
+            }
+        }
+        (
+            killed,
+            absorbed,
+            wipe,
+            state.into_iter().flatten().collect(),
+        )
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Path {
+        OneByOne,
+        Ordered,
+        BranchFree,
+        Counted,
+        Fodder,
+        TakeShots,
+    }
+
+    /// Runs `path` once from `units` and returns the same summary as [`shots_one_by_one`].
+    #[allow(clippy::too_many_arguments)]
+    fn run_path<const STEP: bool>(
+        path: Path,
+        shots: u64,
+        slots: u64,
+        dmg: f64,
+        pair: &Pair,
+        units: &[Unit],
+        g: &Group,
+        table: &ShieldTable,
+        rules: &Rules,
+        track_wipe: bool,
+        rng: &mut Rng,
+        scratch: &mut BucketScratch,
+    ) -> (u64, f64, u64, Vec<Unit>) {
+        if path == Path::OneByOne {
+            return shots_one_by_one::<STEP>(shots, slots, dmg, pair, units, g, table, rules, rng);
+        }
+        let alive = units.len() as u64;
+        let mut s = GroupState {
+            start: slots,
+            alive,
+        };
+        let mut v = units.to_vec();
+        let mut absorbed = 0.0;
+        let current = rules.bounce == BounceRule::CurrentShield;
+        macro_rules! both {
+            ($f:ident, $($a:expr),*) => {
+                if current { $f::<STEP, true>($($a),*) } else { $f::<STEP, false>($($a),*) }
+            };
+        }
+        let wipe = match path {
+            Path::Ordered => both!(
+                ordered_hits,
+                shots,
+                slots,
+                dmg,
+                pair,
+                &mut s,
+                &mut v,
+                g,
+                table,
+                rules,
+                rng,
+                &mut absorbed
+            ),
+            Path::BranchFree => both!(
+                dense_hits,
+                shots,
+                slots,
+                dmg,
+                pair,
+                &mut s,
+                &mut v,
+                g,
+                table,
+                rules,
+                rng,
+                &mut absorbed,
+                &mut scratch.hits
+            ),
+            Path::Counted => both!(
+                counted_hits,
+                shots,
+                slots,
+                dmg,
+                pair,
+                &mut s,
+                &mut v,
+                g,
+                table,
+                rules,
+                rng,
+                &mut absorbed,
+                &mut scratch.hits
+            ),
+            Path::Fodder => fodder_hits::<STEP>(
+                shots,
+                slots,
+                &mut s,
+                &mut v,
+                table,
+                rng,
+                &mut absorbed,
+                track_wipe,
+                &mut scratch.hits,
+            ),
+            Path::TakeShots => {
+                let mut buckets = BucketGroup {
+                    bins: Vec::new(),
+                    tail: v.clone(),
+                };
+                let w = take_shots::<STEP>(
+                    shots,
+                    dmg,
+                    pair,
+                    &mut s,
+                    &mut buckets,
+                    g,
+                    table,
+                    rules,
+                    rng,
+                    &mut absorbed,
+                    track_wipe,
+                    scratch,
+                );
+                v = buckets.tail;
+                w
+            }
+            Path::OneByOne => unreachable!(),
+        };
+        v.truncate(s.alive as usize);
+        (alive - s.alive, absorbed, wipe, v)
+    }
+
+    /// Histograms of `xs` and `ys` over 100 bins spanning both.
+    fn binned(xs: &[f64], ys: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let lo = xs.iter().chain(ys).copied().fold(f64::INFINITY, f64::min);
+        let hi = xs
+            .iter()
+            .chain(ys)
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let width = ((hi - lo) / 100.0).max(1e-9);
+        let bin = |v: &[f64]| histogram(v.iter().map(|&x| ((x - lo) / width).round() as u64));
+        pad(bin(xs), bin(ys))
+    }
+
+    /// Every way the engine resolves a volley on a group held unit by unit (the ordered and
+    /// branch-free loops, counting hits first, the one-hit-kill marks, and `take_shots`'s choice
+    /// among them) against shots fired one by one: the killed count, the absorbed total, the
+    /// shot that wiped the group out, and the survivors' total hull and shield. The cases reach
+    /// each boundary of a hit: hulls landing exactly on 0 with `explode_below` 0, explosion on
+    /// every hull hit with `explode_below` 1, bounces off the current shield, shield steps on and
+    /// off, float stats, and explosions checked on every hit.
+    #[test]
+    fn volley_paths_match_shots_one_by_one() {
+        struct Case {
+            name: &'static str,
+            shooter: (u16, f64),
+            target: (u16, f64),
+            rules: Rules,
+            start: u64,
+            alive: usize,
+            /// The units' states: in each phase (damage, n, regenerate), unit i takes
+            /// (i / n of the earlier phases) % n hits, then its shield regenerates if asked.
+            phases: &'static [(f64, u64, bool)],
+            shots: u64,
+            track_wipe: bool,
+        }
+        let r = Rules::default;
+        let cases = [
+            // Bombers through rocket launchers: one hit kills, a wipe-out to time.
+            Case {
+                name: "fodder wipe",
+                shooter: (211, 200.0),
+                target: (401, 200.0),
+                rules: r(),
+                start: 100,
+                alive: 100,
+                phases: &[(15.0, 3, false)],
+                shots: 431,
+                track_wipe: true,
+            },
+            Case {
+                name: "fodder, a few units",
+                shooter: (211, 200.0),
+                target: (401, 200.0),
+                rules: r(),
+                start: 6,
+                alive: 6,
+                phases: &[],
+                shots: 30,
+                track_wipe: true,
+            },
+            Case {
+                name: "fodder with dead slots",
+                shooter: (211, 200.0),
+                target: (401, 200.0),
+                rules: r(),
+                start: 100,
+                alive: 37,
+                phases: &[(15.0, 2, false)],
+                shots: 90,
+                track_wipe: true,
+            },
+            Case {
+                name: "fodder large volley",
+                shooter: (211, 200.0),
+                target: (401, 200.0),
+                rules: r(),
+                start: 30,
+                alive: 30,
+                phases: &[],
+                shots: 2000,
+                track_wipe: false,
+            },
+            // Large cargos on rocket launchers: shield steps, then hull, then rolls.
+            Case {
+                name: "many small hits",
+                shooter: (203, 200.0),
+                target: (401, 200.0),
+                rules: r(),
+                start: 12,
+                alive: 9,
+                phases: &[(15.0, 5, false)],
+                shots: 300,
+                track_wipe: false,
+            },
+            Case {
+                name: "many small hits, no steps",
+                shooter: (203, 200.0),
+                target: (401, 200.0),
+                rules: Rules {
+                    shield_step: false,
+                    ..r()
+                },
+                start: 12,
+                alive: 9,
+                phases: &[(15.0, 5, false)],
+                shots: 300,
+                track_wipe: true,
+            },
+            // Hulls in explosion range behind a regenerated shield.
+            Case {
+                name: "every hit rolls",
+                shooter: (203, 200.0),
+                target: (401, 200.0),
+                rules: Rules {
+                    explosion: ExplosionCheck::EveryHit,
+                    ..r()
+                },
+                start: 24,
+                alive: 21,
+                phases: &[(15.0, 21, true)],
+                shots: 150,
+                track_wipe: false,
+            },
+            // Rocket launchers on light fighters: rolls from the second hit.
+            Case {
+                name: "rolls",
+                shooter: (401, 200.0),
+                target: (204, 200.0),
+                rules: r(),
+                start: 300,
+                alive: 260,
+                phases: &[(240.0, 3, false)],
+                shots: 400,
+                track_wipe: false,
+            },
+            Case {
+                name: "rolls to a wipe",
+                shooter: (401, 200.0),
+                target: (204, 200.0),
+                rules: r(),
+                start: 12,
+                alive: 12,
+                phases: &[(240.0, 3, true)],
+                shots: 60,
+                track_wipe: true,
+            },
+            Case {
+                name: "float stats",
+                shooter: (401, 137.0),
+                target: (204, 61.0),
+                rules: Rules {
+                    integer_stats: false,
+                    ..r()
+                },
+                start: 60,
+                alive: 55,
+                phases: &[(201.0, 3, false)],
+                shots: 150,
+                track_wipe: true,
+            },
+            // 205 damage on 400 hull and 10 shield at 0% tech: 400, 205, then exactly 0.
+            Case {
+                name: "hull exactly zero, explode_below 0",
+                shooter: (401, 156.25),
+                target: (204, 0.0),
+                rules: Rules {
+                    explode_below: 0.0,
+                    ..r()
+                },
+                start: 50,
+                alive: 50,
+                phases: &[(205.0, 2, false)],
+                shots: 90,
+                track_wipe: true,
+            },
+            Case {
+                name: "hull exactly zero, explode_below 1",
+                shooter: (401, 156.25),
+                target: (204, 0.0),
+                rules: Rules {
+                    explode_below: 1.0,
+                    ..r()
+                },
+                start: 50,
+                alive: 44,
+                phases: &[(205.0, 2, false)],
+                shots: 60,
+                track_wipe: false,
+            },
+            // Large cargos at 15 damage on small shield domes (2,000 shield at 0%) under the
+            // current-shield rule: they bounce off a shield above 1,500, so off some units.
+            Case {
+                name: "current-shield bounce, no steps",
+                shooter: (203, 200.0),
+                target: (407, 0.0),
+                rules: Rules {
+                    bounce: BounceRule::CurrentShield,
+                    shield_step: false,
+                    ..r()
+                },
+                start: 8,
+                alive: 8,
+                phases: &[(400.0, 4, false)],
+                shots: 200,
+                track_wipe: false,
+            },
+            // A bounce doesn't roll; an absorbed hit (of 0 steps) does when every hit rolls.
+            Case {
+                name: "current-shield bounce, every hit rolls",
+                shooter: (203, 200.0),
+                target: (407, 0.0),
+                rules: Rules {
+                    bounce: BounceRule::CurrentShield,
+                    explosion: ExplosionCheck::EveryHit,
+                    ..r()
+                },
+                start: 8,
+                alive: 8,
+                phases: &[(3000.0, 2, true), (400.0, 4, false)],
+                shots: 200,
+                track_wipe: false,
+            },
+            Case {
+                name: "current-shield, rolls",
+                shooter: (401, 0.0),
+                target: (204, 0.0),
+                rules: Rules {
+                    bounce: BounceRule::CurrentShield,
+                    ..r()
+                },
+                start: 40,
+                alive: 33,
+                phases: &[(80.0, 3, false)],
+                shots: 120,
+                track_wipe: true,
+            },
+            Case {
+                name: "cruisers on light fighters",
+                shooter: (206, 200.0),
+                target: (204, 200.0),
+                rules: r(),
+                start: 200,
+                alive: 180,
+                phases: &[(1200.0, 2, false)],
+                shots: 260,
+                track_wipe: true,
+            },
+        ];
+        let paths = [
+            Path::Ordered,
+            Path::BranchFree,
+            Path::Counted,
+            Path::Fodder,
+            Path::TakeShots,
+        ];
+        let draws = 20_000;
+        let mut rng = Rng::new(0x51075);
+        for c in &cases {
+            let b = Battle {
+                attackers: vec![Fleet::new(
+                    Tech::new(c.shooter.1, 0.0, 0.0),
+                    &[(c.shooter.0, 1)],
+                )],
+                defenders: vec![Fleet::new(
+                    Tech::new(0.0, c.target.1, c.target.1),
+                    &[(c.target.0, 1)],
+                )],
+            };
+            let prep = Prepared::new(&b, &c.rules).unwrap();
+            let (dmg, g, pair) = (
+                prep.groups[0].damage,
+                &prep.groups[1],
+                &prep.att_fire.pairs[0],
+            );
+            assert!(!pair.always_bounces, "{}", c.name);
+            let table = &prep.shield_at_def[0];
+            let step = c.rules.shield_step;
+            let mut units = Vec::new();
+            let mut i = 0;
+            while units.len() < c.alive {
+                let mut u = Unit::fresh(g, step);
+                let mut absorbed = 0.0;
+                let mut alive = true;
+                let mut rest = i;
+                for &(d, n, regen) in c.phases {
+                    let lost = (d * 100.0 / g.shield) as u64;
+                    for _ in 0..rest % n {
+                        let effect = if step {
+                            hit::<true>(&mut u, d, lost, g, table, &c.rules, &mut absorbed)
+                        } else {
+                            hit::<false>(&mut u, d, lost, g, table, &c.rules, &mut absorbed)
+                        };
+                        alive &= effect != Hit::Destroyed;
+                    }
+                    rest /= n;
+                    if regen {
+                        u.shield = Unit::fresh(g, step).shield;
+                    }
+                }
+                if alive {
+                    units.push(u);
+                }
+                i += 1;
+            }
+            let mut scratch = BucketScratch::default();
+            let mut sample = |path: Path, rng: &mut Rng| {
+                let mut out: [Vec<f64>; 5] = Default::default();
+                for _ in 0..draws {
+                    let (killed, absorbed, wipe, rest) = if step {
+                        run_path::<true>(
+                            path,
+                            c.shots,
+                            c.start,
+                            dmg,
+                            pair,
+                            &units,
+                            g,
+                            table,
+                            &c.rules,
+                            c.track_wipe,
+                            rng,
+                            &mut scratch,
+                        )
+                    } else {
+                        run_path::<false>(
+                            path,
+                            c.shots,
+                            c.start,
+                            dmg,
+                            pair,
+                            &units,
+                            g,
+                            table,
+                            &c.rules,
+                            c.track_wipe,
+                            rng,
+                            &mut scratch,
+                        )
+                    };
+                    let shield: f64 = rest
+                        .iter()
+                        .map(|u| {
+                            if step {
+                                u.shield as f64
+                            } else {
+                                f64::from_bits(u.shield)
+                            }
+                        })
+                        .sum();
+                    out[0].push(killed as f64);
+                    out[1].push(absorbed);
+                    out[2].push(if c.track_wipe { wipe as f64 } else { 0.0 });
+                    out[3].push(rest.iter().map(|u| u.hull).sum());
+                    out[4].push(shield);
+                }
+                out
+            };
+            let want = sample(Path::OneByOne, &mut rng);
+            for &path in &paths {
+                if (path == Path::Fodder && !pair.kills) || (path == Path::Counted && c.track_wipe)
+                {
+                    continue;
+                }
+                let got = sample(path, &mut rng);
+                for (k, field) in ["killed", "absorbed", "wipe", "hull", "shield"]
+                    .iter()
+                    .enumerate()
+                {
+                    let (a, b) = if k == 0 || k == 2 {
+                        let exact = |v: &[f64]| histogram(v.iter().map(|&x| x as u64));
+                        pad(exact(&got[k]), exact(&want[k]))
+                    } else {
+                        binned(&got[k], &want[k])
+                    };
+                    same_law(&a, &b)
+                        .map_err(|e| format!("{} {path:?} {field}: {e}", c.name))
+                        .unwrap();
+                }
+            }
         }
     }
 }
