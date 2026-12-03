@@ -101,14 +101,15 @@ fn btpe(rng: &mut Rng, n: u64, p: f64) -> u64 {
             }
             y = x as i64;
         } else if u <= p3 {
-            // Step 3: the left exponential tail.
-            y = (x_l + libm::log(v) / lambda_l) as i64;
+            // Step 3: the left exponential tail. Floored, not truncated: `as i64` rounds
+            // toward zero, which would turn every x in (-1, 0) into a proposal for 0.
+            y = (x_l + libm::log(v) / lambda_l).floor() as i64;
             if y < 0 {
                 continue;
             }
             v *= (u - p2) * lambda_l;
         } else {
-            // Step 4: the right exponential tail.
+            // Step 4: the right exponential tail (positive, so the cast floors).
             y = (x_r - libm::log(v) / lambda_r) as i64;
             if y > 0 && y as u64 > n {
                 continue;
@@ -273,6 +274,24 @@ mod tests {
             // The 99.99th percentile of chi-square is below df + 6 sqrt(2 df) + 20 here.
             let limit = df as f64 + 6.0 * (2.0 * df as f64).sqrt() + 20.0;
             assert!(stat < limit, "n {n} p {p}: chi2 {stat:.1} on {df} df");
+        }
+    }
+
+    #[test]
+    fn binomial_left_tail_is_not_doubled() {
+        // BTPE's left tail proposes x below 0 and must reject it. Truncating toward zero
+        // instead of flooring sent every x in (-1, 0) to 0 and doubled P(X = 0): 3.9e-5
+        // became 7.8e-5 at n = 1000, p = 0.0101 (docs/PERF.md, stage 5c). The PMF test above
+        // can't see a cell that small, so count the zeros directly.
+        let mut rng = Rng::new(21);
+        for &(n, p) in &[(1000u64, 0.0101), (200, 0.051)] {
+            let draws = 4_000_000u64;
+            let zeros = (0..draws).filter(|_| binomial(&mut rng, n, p) == 0).count() as f64;
+            let want = pmf(n, p)[0] * draws as f64;
+            assert!(
+                (zeros - want).abs() < 5.0 * want.sqrt(),
+                "n {n} p {p}: {zeros} zeros, expected {want:.1}"
+            );
         }
     }
 
