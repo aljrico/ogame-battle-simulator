@@ -478,6 +478,124 @@ fn bucketed_groups_have_the_reference_distribution() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Stage 6 round 2 review: battles that drive the paths round 2 added for groups held unit by
+/// unit, under the rule variants that change what a hit does. Hits counted per unit and then
+/// applied (several shots per living unit, several chunks, after thinning when an earlier
+/// shooter group killed a quarter of the slots, current-shield bounces that stop once another
+/// group stripped the shield), the branch-free loop with fewer shots than units, and
+/// one-hit-kill marks timing a rapid-fire wipe over several target groups.
+fn round_two() -> Vec<(&'static str, Battle, Rules)> {
+    let d = Rules::default;
+    let grind = || battle(&[(204, 1_800)], &[(207, 40)], 0.0);
+    vec![
+        ("fighters grind battleships", grind(), d()),
+        (
+            "fighters grind battleships, current shield",
+            grind(),
+            rules_variant(1),
+        ),
+        (
+            "fighters grind battleships, hull-only explosions",
+            grind(),
+            rules_variant(2),
+        ),
+        (
+            "fighters grind battleships, no steps",
+            grind(),
+            rules_variant(3),
+        ),
+        (
+            "fighters grind battleships, float stats",
+            grind(),
+            rules_variant(5),
+        ),
+        (
+            "fighters grind battleships, no explosions",
+            grind(),
+            rules_variant(6),
+        ),
+        (
+            "fighters grind battleships, explode below 1",
+            grind(),
+            rules_variant(7),
+        ),
+        (
+            // Cruisers kill most of the fighters first; the pathfinders' volley is thinned to
+            // the survivors and counted, several hits each.
+            "pathfinders finish what cruisers started",
+            battle(&[(206, 60), (219, 2_000)], &[(204, 200)], 0.0),
+            d(),
+        ),
+        (
+            "pathfinders finish what cruisers started, float stats",
+            battle(&[(206, 60), (219, 2_000)], &[(204, 200)], 0.0),
+            rules_variant(5),
+        ),
+        (
+            // Colony ships (50) bounce off a large dome's current shield until cruisers (400 a
+            // hit, 4 steps) have taken it under 5,000.
+            "colony ships stop bouncing off stripped domes",
+            battle(&[(206, 100), (208, 600)], &[(408, 3), (401, 40)], 0.0),
+            rules_variant(1),
+        ),
+        (
+            "colony ships on stripped domes, no steps",
+            battle(&[(206, 100), (208, 600)], &[(408, 3), (401, 40)], 0.0),
+            Rules {
+                bounce: BounceRule::CurrentShield,
+                shield_step: false,
+                ..Rules::default()
+            },
+        ),
+        (
+            // 30 heavy fighters on 500 light fighters: every hit rolls, few shots per unit.
+            "a few heavy fighters on many light fighters",
+            battle(&[(205, 30)], &[(204, 500)], 0.0),
+            rules_variant(7),
+        ),
+        (
+            "deathstars wipe three fodder groups",
+            battle(&[(214, 2)], &[(204, 60), (210, 40), (212, 30)], 0.0),
+            d(),
+        ),
+        (
+            "deathstars on three fodder groups, chains on dead targets",
+            battle(&[(214, 2)], &[(204, 60), (210, 40), (212, 30)], 0.0),
+            rules_variant(4),
+        ),
+        (
+            "ACS, counted on both sides",
+            Battle {
+                attackers: vec![
+                    fleet(0.0, &[(204, 900), (206, 40)]),
+                    fleet(100.0, &[(205, 300)]),
+                ],
+                defenders: vec![
+                    fleet(0.0, &[(207, 20), (401, 150)]),
+                    fleet(50.0, &[(215, 10), (402, 80)]),
+                ],
+            },
+            d(),
+        ),
+    ]
+}
+
+#[test]
+#[ignore = "slow: run with --release"]
+fn round_two_paths_have_the_reference_distribution() {
+    let mut failures = Vec::new();
+    let (mut fields, mut p_min) = (0, 1.0f64);
+    for (i, (name, b, rules)) in round_two().into_iter().enumerate() {
+        let (f, p, n) = compare(name, &b, &rules, 10_000, 700 + i as u64);
+        eprintln!("{name}: smallest p {p:.2e}");
+        failures.extend(f);
+        fields += n;
+        p_min = p_min.min(p);
+    }
+    eprintln!("{fields} fields, smallest p-value {p_min:.2e}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn chi2_p_matches_known_values() {
     // Upper-tail quantiles of the chi-square distribution.

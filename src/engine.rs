@@ -2771,4 +2771,555 @@ mod tests {
             }
         }
     }
+
+    /// One-sample chi-square of `counts` against exact probabilities `probs`, pooling cells
+    /// below 10 expected: (z of the statistic, largest |z| of a cell with at least 20 expected).
+    fn exact_fit(counts: &[f64], probs: &[f64], draws: f64) -> (f64, f64) {
+        let (mut stat, mut df, mut z_max) = (0.0, 0usize, 0.0f64);
+        let (mut e_acc, mut o_acc) = (0.0, 0.0);
+        for (&o, &p) in counts.iter().zip(probs) {
+            let e = p * draws;
+            if e >= 20.0 {
+                z_max = z_max.max((o - e).abs() / e.sqrt());
+            }
+            e_acc += e;
+            o_acc += o;
+            if e_acc >= 10.0 {
+                stat += (o_acc - e_acc).powi(2) / e_acc;
+                df += 1;
+                (e_acc, o_acc) = (0.0, 0.0);
+            }
+        }
+        // Leftover mass, and anything observed where the law puts (almost) nothing.
+        if e_acc > 0.0 || o_acc > 0.0 {
+            stat += (o_acc - e_acc).powi(2) / e_acc.max(1e-3);
+        }
+        let k = df.max(1) as f64;
+        ((stat - k) / (2.0 * k).sqrt(), z_max)
+    }
+
+    fn choose(n: u64, k: u64) -> f64 {
+        (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
+    }
+
+    /// Stage 6 round 2 review: when every hit destroys (`Pair::kills`), the shot that wipes out
+    /// `alive` units spread over `slots` slots has an exact law, P(W ≤ t) = Σ_j (−1)^j C(a, j)
+    /// (1 − j/s)^t, and so has the number destroyed by `shots` shots. Checked for every path
+    /// with `track_wipe`, including wipes after the first chunk of `fodder_hits` (8 × slots
+    /// shots), which no battle-level test reaches.
+    #[test]
+    #[ignore = "slow: run with --release"]
+    fn wipe_index_of_one_hit_kills_matches_its_exact_law() {
+        const DRAWS: u64 = 300_000;
+        let b = Battle {
+            attackers: vec![Fleet::new(Tech::new(200.0, 0.0, 0.0), &[(211, 1)])],
+            defenders: vec![Fleet::new(Tech::new(0.0, 200.0, 200.0), &[(401, 1)])],
+        };
+        let rules = Rules::default();
+        let prep = Prepared::new(&b, &rules).unwrap();
+        let (dmg, g, pair) = (
+            prep.groups[0].damage,
+            &prep.groups[1],
+            &prep.att_fire.pairs[0],
+        );
+        assert!(pair.kills);
+        let table = &prep.shield_at_def[0];
+        let mut rng = Rng::new(0x3e71e3);
+        let mut scratch = BucketScratch::default();
+        let mut failures = Vec::new();
+        // (alive, slots, shots): P(W > 8 × slots) is about a·e^(−8a/s·s)… e.g. 3e-4 for (1, 20).
+        for &(alive, slots, shots) in &[
+            (1u64, 20u64, 400u64),
+            (2, 20, 400),
+            (1, 9, 200),
+            (3, 7, 300),
+            (5, 5, 200),
+            (1, 1, 10),
+            (12, 200, 4_000),
+            (40, 40, 100),
+        ] {
+            let units = vec![Unit::fresh(g, true); alive as usize];
+            // Exact law of the wiping shot (0: not wiped within `shots`).
+            let cdf = |t: u64| -> f64 {
+                (0..=alive)
+                    .map(|j| {
+                        let sign = if j % 2 == 0 { 1.0 } else { -1.0 };
+                        sign * choose(alive, j) * (1.0 - j as f64 / slots as f64).powi(t as i32)
+                    })
+                    .sum::<f64>()
+                    .clamp(0.0, 1.0)
+            };
+            let mut wipe_p = vec![1.0 - cdf(shots)];
+            wipe_p.extend((1..=shots).map(|t| (cdf(t) - cdf(t - 1)).max(0.0)));
+            // Exact law of the number destroyed: k given units hit, the other a − k missed.
+            let killed_p: Vec<f64> = (0..=alive)
+                .map(|k| {
+                    choose(alive, k)
+                        * (0..=k)
+                            .map(|j| {
+                                let sign = if j % 2 == 0 { 1.0 } else { -1.0 };
+                                sign * choose(k, j)
+                                    * (1.0 - (alive - k + j) as f64 / slots as f64)
+                                        .powi(shots as i32)
+                            })
+                            .sum::<f64>()
+                })
+                .map(|p| p.max(0.0))
+                .collect();
+            for path in [
+                Path::Fodder,
+                Path::BranchFree,
+                Path::Ordered,
+                Path::TakeShots,
+            ] {
+                let mut wipes = vec![0.0; shots as usize + 1];
+                let mut killed = vec![0.0; alive as usize + 1];
+                for _ in 0..DRAWS {
+                    let (k, absorbed, w, _) = run_path::<true>(
+                        path,
+                        shots,
+                        slots,
+                        dmg,
+                        pair,
+                        &units,
+                        g,
+                        table,
+                        &rules,
+                        true,
+                        &mut rng,
+                        &mut scratch,
+                    );
+                    assert_eq!(absorbed, k as f64 * g.shield, "{path:?}");
+                    assert_eq!(w > 0, k == alive, "{path:?}");
+                    wipes[w as usize] += 1.0;
+                    killed[k as usize] += 1.0;
+                }
+                for (what, counts, probs) in
+                    [("wipe", &wipes, &wipe_p), ("killed", &killed, &killed_p)]
+                {
+                    let (z, z_max) = exact_fit(counts, probs, DRAWS as f64);
+                    let late: f64 = wipes[(8 * slots).max(64).min(shots) as usize + 1..]
+                        .iter()
+                        .sum();
+                    let line = format!(
+                        "({alive}, {slots}, {shots}) {path:?} {what}: z {z:.2}, max cell |z| {z_max:.2}, wipes after one chunk {late}"
+                    );
+                    eprintln!("{line}");
+                    if z > 6.0 || z_max > 5.5 {
+                        failures.push(line);
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Stage 6 round 2 review: every path against the exact law of the whole post-volley state
+    /// for a few units. Given its hit count k, a unit's hits form a fixed chain (each [`hit`]
+    /// is deterministic until it destroys or rolls), so its fate is: destroyed at hit j with
+    /// probability Π(1 − r_i) r_j, or alive in the k-th state. The hit counts are multinomial
+    /// over the slots. Enumerating both gives the exact law of (killed, absorbed, sorted
+    /// surviving states), which each path must match cell by cell. The cases put the paths on
+    /// their boundaries: thinning (alive < 3/4 of the slots, through `take_shots`), a single
+    /// slot (`counted_hits`'s shortcut), several chunks, fewer shots than living units
+    /// (`dense_hits`'s kill log at capacity), hulls landing exactly on 0 with no explosions,
+    /// explode_below 1, current-shield bounces with and without shield steps, float stats and
+    /// hull-only explosions.
+    #[test]
+    #[ignore = "slow: run with --release"]
+    fn volley_paths_match_the_exact_law_of_the_volley() {
+        use std::collections::HashMap;
+        const DRAWS: u64 = 200_000;
+        struct Case {
+            name: &'static str,
+            shooter: (u16, f64),
+            target: (u16, f64),
+            rules: Rules,
+            slots: u64,
+            /// Per living unit, the hits of (damage) it took earlier this round.
+            pre: &'static [&'static [f64]],
+            shots: u64,
+        }
+        let r = Rules::default;
+        let cases = [
+            Case {
+                // Rocket launchers on light fighters: 80 on 10 shield and 400 hull, rolls
+                // from the second hit.
+                name: "rolls, thinned",
+                shooter: (401, 0.0),
+                target: (204, 0.0),
+                rules: r(),
+                slots: 5,
+                pre: &[&[], &[80.0], &[80.0, 80.0]],
+                shots: 12,
+            },
+            Case {
+                name: "rolls, no thinning",
+                shooter: (401, 0.0),
+                target: (204, 0.0),
+                rules: r(),
+                slots: 3,
+                pre: &[&[], &[80.0], &[]],
+                shots: 10,
+            },
+            Case {
+                // Light fighters on probes: 50 on 100 hull, exactly 0 after two hits.
+                name: "hull exactly 0, no explosions",
+                shooter: (204, 0.0),
+                target: (210, 0.0),
+                rules: Rules {
+                    explode_below: 0.0,
+                    ..r()
+                },
+                slots: 4,
+                pre: &[&[], &[50.0], &[]],
+                shots: 9,
+            },
+            Case {
+                name: "explode below 1",
+                shooter: (204, 0.0),
+                target: (202, 0.0),
+                rules: Rules {
+                    explode_below: 1.0,
+                    ..r()
+                },
+                slots: 3,
+                pre: &[&[], &[50.0, 50.0], &[]],
+                shots: 15,
+            },
+            Case {
+                // One slot: counted_hits puts the whole chunk (64 shots) on it. Light fighters
+                // on a battleship: 4 hits strip its 200 shield, then 120 hits of 50 leave its
+                // 6,000 hull at exactly 0. With no explosions 123 shots leave it alive at 50
+                // and 124 destroy it, over two chunks.
+                name: "single slot, two chunks, hull lands on 50",
+                shooter: (204, 0.0),
+                target: (207, 0.0),
+                rules: Rules {
+                    explode_below: 0.0,
+                    ..r()
+                },
+                slots: 1,
+                pre: &[&[]],
+                shots: 123,
+            },
+            Case {
+                name: "single slot, two chunks, hull lands on 0",
+                shooter: (204, 0.0),
+                target: (207, 0.0),
+                rules: Rules {
+                    explode_below: 0.0,
+                    ..r()
+                },
+                slots: 1,
+                pre: &[&[]],
+                shots: 124,
+            },
+            Case {
+                // Rolls start under 30% (1,800): the 85th and 86th hull hits.
+                name: "single slot, two chunks, two late rolls",
+                shooter: (204, 0.0),
+                target: (207, 0.0),
+                rules: Rules {
+                    explode_below: 0.3,
+                    ..r()
+                },
+                slots: 1,
+                pre: &[&[]],
+                shots: 90,
+            },
+            Case {
+                // A cruiser left at 350 hull and no shield; 75 a hit, each one rolls.
+                name: "single slot, every hit rolls, no steps",
+                shooter: (204, 50.0),
+                target: (206, 0.0),
+                rules: Rules {
+                    shield_step: false,
+                    ..r()
+                },
+                slots: 1,
+                pre: &[&[1200.0, 1200.0]],
+                shots: 3,
+            },
+            Case {
+                // Small cargos (15) bounce off a small dome (2,000) until a battleship's 1,000
+                // has taken its shield under 1,500.
+                name: "current-shield bounces, steps",
+                shooter: (203, 200.0),
+                target: (407, 0.0),
+                rules: Rules {
+                    bounce: BounceRule::CurrentShield,
+                    explosion: ExplosionCheck::EveryHit,
+                    ..r()
+                },
+                slots: 4,
+                pre: &[&[], &[400.0], &[400.0, 400.0], &[2_000.0, 700.0]],
+                shots: 14,
+            },
+            Case {
+                name: "current-shield bounces, no steps",
+                shooter: (203, 200.0),
+                target: (407, 0.0),
+                rules: Rules {
+                    bounce: BounceRule::CurrentShield,
+                    shield_step: false,
+                    ..r()
+                },
+                slots: 3,
+                pre: &[&[400.0], &[400.0, 400.0]],
+                shots: 12,
+            },
+            Case {
+                name: "float stats",
+                shooter: (401, 137.0),
+                target: (204, 61.0),
+                rules: Rules {
+                    integer_stats: false,
+                    ..r()
+                },
+                slots: 4,
+                pre: &[&[], &[201.0], &[]],
+                shots: 10,
+            },
+            Case {
+                name: "hull-only explosions",
+                shooter: (204, 0.0),
+                target: (206, 0.0),
+                rules: Rules {
+                    explosion: ExplosionCheck::HullDamageOnly,
+                    ..r()
+                },
+                slots: 2,
+                pre: &[&[1500.0], &[]],
+                shots: 30,
+            },
+            Case {
+                // Fewer shots than living units: dense_hits's kill log is full.
+                name: "fewer shots than units",
+                shooter: (205, 0.0),
+                target: (204, 0.0),
+                rules: Rules {
+                    explode_below: 1.0,
+                    ..r()
+                },
+                slots: 3,
+                pre: &[&[], &[], &[]],
+                shots: 2,
+            },
+        ];
+        let mut rng = Rng::new(0xe4ac7);
+        let mut scratch = BucketScratch::default();
+        let mut failures = Vec::new();
+        for c in &cases {
+            let b = Battle {
+                attackers: vec![Fleet::new(
+                    Tech::new(c.shooter.1, 0.0, 0.0),
+                    &[(c.shooter.0, 1)],
+                )],
+                defenders: vec![Fleet::new(
+                    Tech::new(0.0, c.target.1, c.target.1),
+                    &[(c.target.0, 1)],
+                )],
+            };
+            let prep = Prepared::new(&b, &c.rules).unwrap();
+            let (dmg, g, pair) = (
+                prep.groups[0].damage,
+                &prep.groups[1],
+                &prep.att_fire.pairs[0],
+            );
+            assert!(!pair.always_bounces, "{}", c.name);
+            let table = &prep.shield_at_def[0];
+            let step = c.rules.shield_step;
+            let hit_once = |u: &mut Unit, d: f64, absorbed: &mut f64| -> Hit {
+                let lost = (d * 100.0 / g.shield) as u64;
+                if step {
+                    hit::<true>(u, d, lost, g, table, &c.rules, absorbed)
+                } else {
+                    hit::<false>(u, d, lost, g, table, &c.rules, absorbed)
+                }
+            };
+            let units: Vec<Unit> = c
+                .pre
+                .iter()
+                .map(|hits| {
+                    let mut u = Unit::fresh(g, step);
+                    for &d in hits.iter() {
+                        assert_ne!(hit_once(&mut u, d, &mut 0.0), Hit::Destroyed, "{}", c.name);
+                    }
+                    u
+                })
+                .collect();
+            let alive = units.len();
+            // Per unit and hit count k: (probability, destroyed, absorbed, state if alive).
+            type Fate = (f64, bool, f64, Unit);
+            let fates: Vec<Vec<Vec<Fate>>> = units
+                .iter()
+                .map(|&u0| {
+                    (0..=c.shots)
+                        .map(|k| {
+                            let (mut u, mut absorbed, mut live) = (u0, 0.0, 1.0);
+                            let mut out = Vec::new();
+                            for _ in 0..k {
+                                let r = match hit_once(&mut u, dmg, &mut absorbed) {
+                                    Hit::Destroyed => 1.0,
+                                    Hit::Rolls => 1.0 - u.hull * g.inv_hull,
+                                    _ => 0.0,
+                                };
+                                if r > 0.0 {
+                                    out.push((live * r, true, absorbed, u));
+                                }
+                                live *= 1.0 - r;
+                                if live == 0.0 {
+                                    break;
+                                }
+                            }
+                            if live > 0.0 {
+                                out.push((live, false, absorbed, u));
+                            }
+                            out
+                        })
+                        .collect()
+                })
+                .collect();
+            let key = |killed: u64, absorbed: f64, rest: &[Unit]| -> (u64, i64, Vec<(u64, u64)>) {
+                let mut states: Vec<(u64, u64)> =
+                    rest.iter().map(|u| (u.hull.to_bits(), u.shield)).collect();
+                states.sort_unstable();
+                (killed, (absorbed * 1e6).round() as i64, states)
+            };
+            // Exact law: multinomial hit counts, then each unit's fate.
+            type Key = (u64, i64, Vec<(u64, u64)>);
+            let mut law: HashMap<Key, f64> = HashMap::new();
+            let p_live = 1.0 / c.slots as f64;
+            let p_dead = (c.slots - alive as u64) as f64 / c.slots as f64;
+            let ln_fact = |n: u64| (1..=n).map(|i| (i as f64).ln()).sum::<f64>();
+            let mut ks = vec![0u64; alive];
+            fn compositions(i: usize, left: u64, ks: &mut [u64], out: &mut dyn FnMut(&[u64], u64)) {
+                if i == ks.len() {
+                    out(ks, left);
+                    return;
+                }
+                for k in 0..=left {
+                    ks[i] = k;
+                    compositions(i + 1, left - k, ks, out);
+                }
+            }
+            compositions(0, c.shots, &mut ks, &mut |ks, dead_hits| {
+                if p_dead == 0.0 && dead_hits > 0 {
+                    return;
+                }
+                let mut ln_p = ln_fact(c.shots) - ln_fact(dead_hits);
+                for &k in ks {
+                    ln_p += -ln_fact(k) + k as f64 * p_live.ln();
+                }
+                if dead_hits > 0 {
+                    ln_p += dead_hits as f64 * p_dead.ln();
+                }
+                let p = ln_p.exp();
+                if p < 1e-14 {
+                    return;
+                }
+                // Cross product of the units' fates.
+                let mut idx = vec![0usize; alive];
+                loop {
+                    let (mut q, mut killed, mut absorbed) = (p, 0, 0.0);
+                    let mut rest = Vec::new();
+                    for (u, &i) in idx.iter().enumerate() {
+                        let (pf, dead, a, state) = fates[u][ks[u] as usize][i];
+                        q *= pf;
+                        absorbed += a;
+                        if dead {
+                            killed += 1;
+                        } else {
+                            rest.push(state);
+                        }
+                    }
+                    *law.entry(key(killed, absorbed, &rest)).or_insert(0.0) += q;
+                    let mut u = 0;
+                    while u < alive {
+                        idx[u] += 1;
+                        if idx[u] < fates[u][ks[u] as usize].len() {
+                            break;
+                        }
+                        idx[u] = 0;
+                        u += 1;
+                    }
+                    if u == alive {
+                        break;
+                    }
+                }
+            });
+            let total: f64 = law.values().sum();
+            assert!(
+                (total - 1.0).abs() < 1e-9,
+                "{}: law sums to {total}",
+                c.name
+            );
+            let mut cells: Vec<_> = law.into_iter().collect();
+            cells.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let index: HashMap<_, usize> = cells
+                .iter()
+                .enumerate()
+                .map(|(i, (k, _))| (k.clone(), i))
+                .collect();
+            let probs: Vec<f64> = cells.iter().map(|(_, p)| *p).chain([0.0]).collect();
+            for path in [
+                Path::OneByOne,
+                Path::Ordered,
+                Path::BranchFree,
+                Path::Counted,
+                Path::TakeShots,
+            ] {
+                let mut counts = vec![0.0; probs.len()];
+                for _ in 0..DRAWS {
+                    let (killed, absorbed, _, rest) = if step {
+                        run_path::<true>(
+                            path,
+                            c.shots,
+                            c.slots,
+                            dmg,
+                            pair,
+                            &units,
+                            g,
+                            table,
+                            &c.rules,
+                            false,
+                            &mut rng,
+                            &mut scratch,
+                        )
+                    } else {
+                        run_path::<false>(
+                            path,
+                            c.shots,
+                            c.slots,
+                            dmg,
+                            pair,
+                            &units,
+                            g,
+                            table,
+                            &c.rules,
+                            false,
+                            &mut rng,
+                            &mut scratch,
+                        )
+                    };
+                    let k = key(killed, absorbed, &rest);
+                    // Anything the law doesn't have lands in the last cell, of probability 0.
+                    counts[*index.get(&k).unwrap_or(&(probs.len() - 1))] += 1.0;
+                }
+                let (z, z_max) = exact_fit(&counts, &probs, DRAWS as f64);
+                let stray = counts[probs.len() - 1];
+                let line = format!(
+                    "{} {path:?}: {} cells, z {z:.2}, max cell |z| {z_max:.2}, outside the law {stray}",
+                    c.name,
+                    probs.len() - 1
+                );
+                eprintln!("{line}");
+                if z > 6.0 || z_max > 5.5 || stray > 0.0 {
+                    failures.push(line);
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
 }
