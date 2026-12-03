@@ -981,6 +981,10 @@ fn fire<const STEP: bool>(
         let shots = if needs_living && targets.alive == 0 {
             // Every unit fires its first shot even at a wiped-out side; nothing chains.
             count
+        } else if dmg <= 0.0 && !volley.chains[i] {
+            // Shots without damage change nothing (`take_shots` draws nothing for them), and
+            // without rapid fire their split over the targets doesn't change their number.
+            count
         } else {
             let chains = volley.chains[i];
             if chains {
@@ -1858,7 +1862,9 @@ fn ordered_hits<const STEP: bool, const CURRENT: bool>(
     rng: &mut Rng,
     absorbed: &mut f64,
 ) -> u64 {
+    use std::hint::select_unpredictable as pick;
     let mut units = &mut units[..s.alive as usize];
+    let every_hit = rules.explosion == ExplosionCheck::EveryHit;
     let mut sum = 0.0;
     for j in 1..=shots {
         let slot = rng.below(slots) as usize;
@@ -1870,13 +1876,24 @@ fn ordered_hits<const STEP: bool, const CURRENT: bool>(
             sum += dmg;
             continue;
         }
-        let dead = match strike::<STEP>(unit, dmg, pair.lost, g, shield, rules.explosion, &mut sum)
-        {
-            Hit::Destroyed => true,
-            Hit::Rolls => rng.next_f64() < 1.0 - unit.hull * g.inv_hull,
-            _ => false,
+        // [`strike`] with selects: whether the hit reaches the hull flips as shields wear
+        // down, so a branch on it would be mispredicted.
+        let hull_hit = dmg > shield;
+        sum += pick(hull_hit, shield, dmg);
+        let hull = pick(hull_hit, unit.hull - (dmg - shield), unit.hull);
+        unit.shield = if STEP {
+            pick(
+                hull_hit,
+                100,
+                unit.shield.saturating_add(pair.lost).min(100),
+            )
+        } else {
+            pick(hull_hit, 0, (shield - dmg).to_bits())
         };
-        if dead {
+        unit.hull = hull;
+        let rolls = (every_hit | hull_hit) & (hull < g.explode_below_hull);
+        // As in `strike`: destroyed, or rolling for an explosion (both rare).
+        if hull <= 0.0 || (rolls && rng.next_f64() < 1.0 - hull * g.inv_hull) {
             let last = units.len() - 1;
             units[slot] = units[last];
             units = &mut units[..last];
