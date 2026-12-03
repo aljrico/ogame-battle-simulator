@@ -231,7 +231,7 @@ fight      14    92.9%    92.9%   100.0%    88.3%      104    0.928    98.1%    
 New, `--seeds 5` (seeds 1–5). The ± is Monte Carlo noise only, and is the same for stage 1 seed by seed:
 
 | stratum | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | all (99) | 99.0% | 99.0% | 98.3±0.0% | 0.938±0.001 | 98.3% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.977±0.000 | 0.679±0.002 | 90.6±0.4% |
 | fight (14) | 92.9% | 92.9% | 88.3±0.2% | 0.928±0.001 | 98.1% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.837±0.001 | 0.679±0.002 | 90.6±0.4% |
 
@@ -253,7 +253,7 @@ Round 2 kills slightly too much (mean percentile 0.450). Round 6 is the corpus d
 **Explosion rule, revisited with the new metrics** (5 seeds × 1000 runs, paired seeds, every-hit vs hull-only):
 
 | fights | loss-p | cov90 | loss-err | rnd-p | rk-p | rk-cov | score |
-|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|
 | all 14 | 0.928 vs 0.918 | 98.1% vs 95.2% | 0.2% vs 0.6% | 0.521 vs 0.533 | 0.679 vs 0.691 | 90.6% vs 91.2% | 0.837 vs 0.841 |
 | 13, without the draw | 0.946 vs 0.923 | 98.8% vs 94.2% | 0.2% vs 0.6% | 0.586 vs 0.584 | 0.700 vs 0.686 | 94.3% vs 91.9% | 0.863 vs 0.858 |
 
@@ -352,7 +352,7 @@ fight      14    92.9%    92.9%   100.0%    88.3%      104    0.926    97.1%    
 ```
 
 | stratum (5 seeds) | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | all (99), stage 2 | 99.0% | 99.0% | 98.3% | 0.938±0.001 | 98.3% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.977 | 0.679 | 90.6% |
 | all (99), stage 3 | 99.0% | 99.0% | 98.4% | 0.936±0.001 | 98.0±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.977 | 0.679 | 90.7% |
 | fight (14), stage 2 | 92.9% | 92.9% | 88.3±0.2% | 0.928±0.001 | 98.1% | 0.2% | 16.5±0.3% | 0.521±0.001 | 0.837±0.001 | 0.679±0.002 | 90.6±0.4% |
@@ -439,7 +439,7 @@ This is the exact option: the rule in RULES §3.4 is stated in whole steps, and 
 Cycles, min of 3 interleaved, against the 24-byte layout (with #4 in both):
 
 | Layout | small | mid | huge | fodder | corpus ×500, 12 threads | fodder ×96, 12 threads | huge ×240, 12 threads |
-|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|
 | 24 B (`f64` shield, `u32` group) | 457 M | 690 M | 1,164 M | 790 M | 70.8 G | 4.88 G | 5.61 G |
 | **16 B, group and steps in one index (kept)** | −0.2% | −1.8% | −3.1% | −3.8% | **−15.6%** | −16.6% | −7.5% |
 | 16 B, `f32` shield (the review's, inexact) | +2.5% | −1.0% | −2.0% | −3.6% | −16.8% | −17.1% | −7.0% |
@@ -456,7 +456,7 @@ Cycles, min of 3 interleaved, against the 24-byte layout (with #4 in both):
 `validate fixtures/battles --runs 1000 --seeds 5`, default rules. Identical to stage 3, byte for byte:
 
 | stratum (5 seeds) | winner | P(win) | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
-|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | all (99) | 99.0% | 99.0% | 98.4% | 0.936±0.001 | 98.0±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.977 | 0.679 | 90.7% |
 | fight (14) | 92.9% | 92.9% | 88.4±0.2% | 0.927±0.002 | 97.7±0.5% | 0.2% | 17.0±0.3% | 0.527±0.001 | 0.838±0.000 | 0.679±0.002 | 90.7±0.4% |
 
@@ -533,14 +533,140 @@ The two rounds agree within 1–2% on every row despite load 13–15. Single-thr
 
 Accuracy is the fight stratum (14 real fights), `validate --runs 1000`, seed 1 for stage 1, mean of 5 seeds after. Speed rows come from different sessions on a shared machine, so compare within a row with care; the interleaved comparisons in each stage are the reliable ones.
 
-| | Stage 1 (baseline) | Stage 2 (GPT-6.2-astra) | Stage 3 (Gemini 4 Neon) | Stage 4 (Fable 5.2) |
+| | Stage 1 (baseline) | Stage 2 (GPT-6.2-astra) | Stage 3 (Gemini 4 Neon) | Stage 4 (Fable 5.2) | Stage 5b (Opus 5.5) |
+|---|---|---|---|---|---|
+| score | 0.837 | 0.837±0.001 | 0.838±0.000 | 0.838±0.000 | 0.838±0.001 |
+| loss-p, cov90 | 0.928, 98.1% | 0.928, 98.1% | 0.927, 97.7% | 0.927, 97.7% | 0.927, 98.1% |
+| rnd-p | 0.520 | 0.521 | 0.527 | 0.527 | 0.526 |
+| round-1 absorbed in band, p | 64.3%, 0.477 | 64.3%, 0.477 | 82.1%, 0.571 | 82.1%, 0.571 | 85.7%, 0.559 (seed noise: stage 4 gives 85.7% at seeds 2 and 4) |
+| rounds 2+ hits in band (teacher-forced) | – | – | – | 94.0% (new metric) | 94.0% |
+| single/huge, criterion | 5.14 ms | 5.35 ms (5.60 for stage 1 code, same session) | 4.96 ms | 4.81 ms (4.96 for the stage 3 engine, same session) | 2.40 ms (8.95 for the stage 4 engine, same session, under load) |
+| huge ×60, 1 thread, cycles | – | 1.215 G (measured in stage 3) | 1.162 G | 1.130 G | 0.485 G (1.175 G for stage 4, same session) |
+| corpus `validate --runs 1000`, 12 threads | 3.7 s quiet, 10.6 s contended | – | 5.12 s, 147 G cycles (re-measured in stage 4) | 3.92 s, 118 G cycles | 1.75 s, 41.3 G cycles (5.96 s, 124 G for stage 4, same session) |
+| what changed | engine, harness, benchmarks | correctness, per-round kills, multi-seed | shield steps, instant guard, compaction | instant margin, strict input, outcome-hash gate, 16-byte units | counted unit states, exact volley sampling, reference-engine distribution tests, property tests |
+
+## Stage 5b — Opus 5.5 mission
+
+**Mission:** make it 100× faster, delete half the codebase, turn every fixed bug into a property test, and find the implicit invariants and prove them or find counterexamples. Branch `opus-xhigh`, measured 2026-12-03 on the shared machine (load average 10–20 during the runs). Baseline: stage 4, commit `4eb1b9a`.
+
+**Short version:** the engine is now 1.3–4.8× faster on the scenarios and 3.0× on the corpus at 12 threads (`validate --seeds 5`: 39.2 s → 9.7 s), with the same outcome distribution, shown three ways below. Small battles got 7% slower. 100× is out of reach for an exact engine, and the reason is below. The codebase grew 15% instead of halving. 13 of the 16 fixed bugs are now property tests. Of 23 invariants, 21 are proved, 1 is tested without a counterexample, and 1 has a counterexample (in the stage 4 engine; the new one doesn't have it).
+
+### Before numbers
+
+Recorded first, with the stage 4 binaries. `validate fixtures/battles --runs 1000 --seeds 5` matches stage 4 exactly (fight stratum: score 0.838±0.000, loss-p 0.927±0.002, cov90 97.7±0.5%, rnd-p 0.527±0.001, P(rnd) 88.4±0.2%, rk-p 0.679±0.002, rk-cov 90.7±0.4%). That run took 39.2 s and 620 G cycles. The speed baseline is in the table below.
+
+### Goal 1: speed
+
+**What changed.** The engine no longer stores one entry per unit, and it no longer simulates a volley shot by shot.
+
+1. **Counted state.** Each shot picks a uniformly random unit among those alive at the start of the round (RULES §3.3). So the outcome law depends only on the *multiset* of unit states in each group, not on which unit is which. A group's target slots are three runs. First come the `hit` units, which are in a non-fresh state and are the only ones stored. Then come the `dead` units, destroyed this round and only counted. Last come the fresh units (full hull and shield), which are all alike and also only counted. A hit moves a unit between runs. That relabels units but never changes what a uniform shot can hit. At the end of the round a unit whose hull was never touched goes back to the fresh count. Fodder that dies to its first hit never touches memory.
+2. **Volleys drawn whole.** Each shot lands on a uniform slot and chains with a probability set only by the type it hit (RULES §3.6), whatever that unit's state. So the cells of a volley (target group × chains or not) are i.i.d. draws, and the volley ends at its `count`-th stop. Their counts are drawn exactly. A volley without rapid fire is a multinomial over groups. A volley with rapid fire uses one of two methods, picked by cost. Per unit: one geometric per unit for the chained shots, then two multinomials. By generation: a multinomial and a binomial per group, repeated until the chains die out. Target groups don't interact, so each group then takes its shots in one tight loop. Shots that always bounce off a group (or do no damage) are one binomial for what the living units absorb.
+3. **The stop rule, exactly.** Rapid fire stops once the enemy side is wiped out. That only changes the shot count: the volley fired `count + (chained shots before the wiping shot)`. Given the cell counts, firing order is a uniformly random arrangement that ends with a stop. Each group lost its last unit at a known position in its own subsequence, so the wiping shot is the latest of those. `hits_until_wipe` draws the arrangement one position at a time, from whichever end is likely closer, until it finds that shot.
+4. **Exact samplers** (`src/sample.rs`): BTPE and inversion binomials (Kachitvichyanukul and Schmeiser), inversion geometrics, and multinomials built from binomials. None of them uses a normal or Poisson approximation. Logarithms come from `libm`, a pure-Rust implementation, so a seed gives the same stream on every platform, WASM included. `libm` is the only new runtime dependency; `proptest` is a new dev-dependency.
+
+**Speed.** Per-process cycles (`/usr/bin/time -l`), min of 5 interleaved trials, with the stage 4 binaries against the new ones. The workloads are the stage 4 set: `obs --serial` small ×20,000, mid ×400, huge ×60, fodder ×24; 12 threads fodder ×96, huge ×240; and the corpus `validate --runs 500`.
+
+| workload | stage 4 | stage 5b | speedup | wall, min |
 |---|---|---|---|---|
-| score | 0.837 | 0.837±0.001 | 0.838±0.000 | 0.838±0.000 |
-| loss-p, cov90 | 0.928, 98.1% | 0.928, 98.1% | 0.927, 97.7% | 0.927, 97.7% |
-| rnd-p | 0.520 | 0.521 | 0.527 | 0.527 |
-| round-1 absorbed in band, p | 64.3%, 0.477 | 64.3%, 0.477 | 82.1%, 0.571 | 82.1%, 0.571 |
-| rounds 2+ hits in band (teacher-forced) | – | – | – | 94.0% (new metric) |
-| single/huge, criterion | 5.14 ms | 5.35 ms (5.60 for stage 1 code, same session) | 4.96 ms | 4.81 ms (4.96 for the stage 3 engine, same session) |
-| huge ×60, 1 thread, cycles | – | 1.215 G (measured in stage 3) | 1.162 G | 1.130 G |
-| corpus `validate --runs 1000`, 12 threads | 3.7 s quiet, 10.6 s contended | – | 5.12 s, 147 G cycles (re-measured in stage 4) | 3.92 s, 118 G cycles |
-| what changed | engine, harness, benchmarks | correctness, per-round kills, multi-seed | shield steps, instant guard, compaction | instant margin, strict input, outcome-hash gate, 16-byte units |
+| small, 1 thread | 0.465 G | 0.499 G | **0.93×** (7% slower) | 0.13 → 0.13 s |
+| mid, 1 thread | 0.687 G | 0.541 G | 1.27× | 0.18 → 0.15 s |
+| huge, 1 thread | 1.175 G | 0.485 G | 2.42× | 0.35 → 0.13 s |
+| fodder, 1 thread | 0.792 G | 0.193 G | 4.10× | 0.21 → 0.05 s |
+| fodder, 12 threads | 4.134 G | 0.864 G | 4.78× | 0.21 → 0.04 s |
+| huge, 12 threads | 5.294 G | 2.062 G | 2.57× | 0.22 → 0.09 s |
+| corpus, 12 threads | 60.40 G | 20.27 G | **2.98×** | 3.05 → 0.94 s |
+| corpus, 5 seeds × 1000 runs | 620 G | 205 G | 3.02× | 39.2 → 9.7 s |
+
+Criterion (`cargo bench`, the stage 4 source built from `git archive` next to the new one, run alternately, second round): single/small 7.07 → 7.20 µs, single/mid 527 → 404 µs, single/huge 8.95 → 2.40 ms, single/fodder 14.0 → 2.31 ms; parallel/small 22.2 → 23.1 ms, parallel/mid 155 → 128 ms, parallel/huge 1.03 s → 418 ms, parallel/huge/100 106 → 39.9 ms, parallel/fodder 514 → 110 ms; prepare/huge 1.42 → 1.86 µs (the volley table now precomputes each pair's hit on a fresh unit). The baseline's single/huge and single/fodder ran under heavy load: stage 4 measured 4.81 ms for huge on a quieter machine. The first round was worse still (parallel/small read 22 ms for the old engine and 48 ms for the new one in back-to-back runs, 23 ms in the second round), so the cycle counts above are the numbers to trust.
+
+**Why not 100×.** The profile of the corpus run puts 85% of the time in `take_shots`, the loop that applies one group's share of a volley shot by shot. That work can't be batched exactly. A hit on a unit that survives changes its hull and shield, and the next hit's effect depends on that state. Explosions roll on the exact hull. A shot at a slot destroyed earlier in the round is wasted, but which slots are dead depends on the shots before it. Every exact method I found is at least linear in the hits on living units, or in kills. The counted state already skips memory traffic for fodder and dead slots, and volley sampling already skips the per-shot target lookup and rapid-fire draw. What's left is about 6 cycles per shot on fodder and 15 on ships that take several hits. 100× would need an approximate mode (for example, fluid hull damage per group). Approximate modes are allowed only behind a flag and wouldn't count toward the goal, so I didn't build one.
+
+**Small battles are 7% slower.** The fixed cost of sampling a volley (setting up the binomials, one logarithm per rapid-fire unit, the wipe walk) is a larger share of a 2,000-shot battle. The corpus doesn't spend its time there.
+
+**Outcome hashes changed, distributions didn't.** 25 of the 28 pinned hashes changed (the three instant-battle hashes are identical) because the RNG is drawn in a different order. That this changes nothing else is shown three ways:
+
+1. *An oracle.* `tests/common/reference.rs` is the stage 1–4 per-unit engine, written plainly from the public API. `tests/outcome_hash.rs` pins it to the stage 4 hashes, so it reproduces all 28 of them bit for bit.
+2. *Distribution tests.* `tests/distribution.rs` runs the production engine and the reference with independent seeds on 37 battles: 13 aimed at each part of the sampler (fodder, chains, wipes mid-chain and at the end of a volley, bounces, zero-damage shooters, every open-rule variant, draws) and 24 random ones. It runs a two-sample chi-square on each of 1,510 outcome fields (winner, rounds, kills and rebuilds per type, per-round kills, and each side's hits, strength and absorbed in rounds 1–3). In CI (3,000 or 1,000 runs per battle) the smallest p-value is 1.0e-3. At 25× the runs (`-- --ignored`) it is 5.8e-5; with 1,510 fields, a value that small or smaller happens about 8% of the time by chance alone. Mutation checks: an off-by-one in the forward wipe walk, stop probability +2%, fresh-unit explosion chance −3% and bounce absorption +1% each fail the test (p < 1e-6). An off-by-one in the backward wipe walk didn't, so the wipe walk also has a brute-force unit test (below).
+3. *The corpus.* `validate --runs 1000 --seeds 5` stays within Monte Carlo noise of the stage 4 numbers on every headline column (table below). So do the six open-rule variants (`--bounce current`, `--explosion hull`, `--shield-step off`, `--rf-living off`, `--integer-stats off`, `--instant off`), at 3 seeds each.
+
+The unit tests in `src/engine.rs` compare the two sampling methods for rapid-fire volleys with a shot-by-shot simulation, cell by cell, and the wipe walk with a brute-force shuffle. They catch every mutation tried: either method's weights taken from living units instead of slots, a 3% error in the stop probability, a 1% error in the continuation chance, an off-by-one in either walk direction, and a last shot not forced to be a stop. `src/sample.rs` tests each sampler against its exact PMF.
+
+**Exactness caveats.** Probabilities are `f64`, so a rapid-fire continuation is (n − 1)/n to 2⁻⁵³ (stage 4 used a `u64` threshold, an equally fine grid). Under float stats, absorbed totals are summed in a different order, so they differ in the last bits. BTPE's acceptance test is computed in floating point. None of this is measurable at any run count used here.
+
+Fight stratum, mean ± sd over seeds 1–5:
+
+| | score | loss-p | cov90 | rnd-p | P(rnd) | rk-p | rk-cov |
+|---|---|---|---|---|---|---|---|
+| stage 4 | 0.838±0.000 | 0.927±0.002 | 97.7±0.5% | 0.527±0.001 | 88.4±0.2% | 0.679±0.002 | 90.7±0.4% |
+| stage 5b | 0.838±0.001 | 0.927±0.001 | 98.1±1.0% | 0.526±0.003 | 88.3±0.2% | 0.679±0.003 | 90.3±0.2% |
+
+Winner and rounds-in-range are identical (92.9%, 100%). Seed 1's round-1 absorbed in-band share moved from 82.1% to 85.7%, which is one battle-round. The stage 4 engine itself gives 85.7% at seeds 2 and 4 and 82.1% at seeds 3 and 5.
+
+**Tried and rejected:**
+
+| Idea | Result |
+|---|---|
+| Counted state with per-shot dispatch, no volley sampling (two versions) | Corpus at 12 threads −13% cycles, −26% wall, from not touching dead and fresh units. But on one thread small was +53%, mid +14%, huge −6%, fodder −2%: the per-shot work stayed, plus a slot lookup. Superseded by volley sampling |
+| Wipe walk from the end only | Corpus at 12 threads 27.7 G cycles against 20.4 G for the walk from the likelier end: a wipe early in a long volley walked back over most of it |
+| Geometric skipping on mostly dead fodder (kill to kill below 1/8 fresh) | Fodder +5%, corpus +3.4%. The logarithm per kill costs more than the wasted shots it skips |
+| GPT's partial diff: split the per-unit array into a `u32` slot and an `f64` hull with a dead marker | Not applied. It optimises the per-unit engine this stage replaces, and it keeps the `(group × 128) as u32` packing that wraps (counterexample I21) |
+| A negative-binomial sampler (gamma–Poisson) instead of one geometric per rapid-fire unit | Not tried. It would recover part of the small-battle regression (about 6% of small's time is those logarithms), but it adds two more samplers that would each need exactness tests |
+
+### Goal 2: delete half the codebase
+
+Not achieved. The production code (`src/`, `build.rs`, `benches/`, not counting in-file unit tests) went from 3,561 lines to 4,105 (+15%): the engine grew from 939 to 1,273 lines, plus 214 lines of samplers. A dead-code scan of every public function and field found one function nobody calls (`UnitStats::total_cost`, deleted) and three unit fields nothing reads (`cargo`, `speed`, `fuel`). I kept those three: they are public data API documenting `data/units.toml`, and deleting them saves 10 lines. The rest of the old engine (per-unit array, rapid-fire threshold table, compaction, shot kernel) was replaced, not deleted. `validate.rs` is 1,381 lines, 38% of the code, and it is the protected harness; its functions are distinct reports, not duplicates. Halving the code would mean deleting the harness, the tests or features the spec requires. That is outside the mission's "truly dead, duplicated or over-engineered".
+
+### Goal 3: every fixed bug as a property test
+
+`tests/properties.rs` (proptest, fixed seed, no persistence files), `src/engine.rs` unit tests, and `tools/test_anonymize.py`. "Catches" means the property fails when the bug is put back.
+
+Sixteen bugs were fixed in stages 2–4 and the git log. Thirteen are now property tests, one has an example-based test (it is an exit code), and two aren't converted (below).
+
+| Bug | Property | Catches the bug? |
+|---|---|---|
+| Stage 2 #1: anonymizer passes fields through | `PlantedSecretsTest`: 2,000 random records, with a name or coordinates planted anywhere (as a key, a value, or in place of a number); none reaches the fixture | Yes: the pre-fix anonymizer leaks on case 0 |
+| Stage 2 #2: tech rounding (114 instead of 115) | `tech_scaling_is_exact`: every unit, whole percents −100–1000 per stat, against integer arithmetic | Yes: the old formula fails (light fighter at +394%) |
+| Stage 2 #3, stage 3 #1, stage 4 #1: instant calculation awards impossible wins (3 bugs) | `instant_winners_win_when_simulated`: 256 random battles at the guard's edges (a few tough or many harmless units against up to 3,000); whenever instant calculation names a winner, 8 full simulations all agree. `the_instant_property_holds_on_the_old_counterexamples` adds the five historical counterexamples | Yes: both fail with the guards removed (stage 1) and with the 10⁴ shot margin reverted (stage 3). The destroyability check and the bouncing-shooter filter, reverted *alone*, aren't caught, because the shot margin masks them: the guards overlap |
+| Stage 2 #4: synthetic round logs followed `--instant` | `synthetic_round_logs_are_recognised_from_the_report`: random reports of four kinds through the `validate` binary; the "not compared" count matches the placeholders under `--instant` default, `off` and `1` | Yes: recognition tied to the simulated instant fails |
+| Stage 2 #5: counts wrap | `counts_never_wrap`: counts near `u64::MAX`, duplicated types | Yes: a side total that wraps fails |
+| Stage 2 #6: a missile fails the battle | `missiles_are_skipped_and_unknown_ids_fail`: every id 0–999 | Yes: without the missile skip, id 502 fails |
+| Stage 2 #7: `validate` succeeds on zero battles | `validate_fails_when_no_battle_is_selected` (an empty directory, and `--only` matching nothing): example-based | — |
+| Stage 3 #2: debris loses a point | `debris_and_moon_chance_are_exact`: random losses, every whole share, against `u128` arithmetic | Yes: the unsnapped share fails |
+| Stage 3 #3: invalid inputs panic or invert rules | `invalid_inputs_are_errors`: tech, `explode_below`, instant ratio and repair from valid and invalid sets; errors exactly when invalid, and valid inputs simulate with the invariants intact | Yes: dropping the `explode_below` check or the `repair_pct` check fails |
+| Stage 4 #2: typos give confident answers | `misspelled_keys_are_rejected` (any one-letter insertion into any key), `obs_rejects_seeds_that_are_not_numbers` | Yes: without `deny_unknown_fields`, a misspelled key gets through (the seed check wasn't mutated) |
+| Stage 4 #3: the shield drifts by an ulp | `shield_steps_are_exact`: table entries exact when whole, monotone, 0 at 100 steps | Yes: the running subtraction fails |
+| `53c99c8`: `obs` panics on a closed pipe | `obs_ends_quietly_on_a_closed_pipe`: random scenario, runs and seed, with the reader gone before the output | Yes: `print!` in place of the checked write panics |
+
+The same files guard changes that weren't bugs. Tracing and reuse leave outcomes alone (stage 2 #9, #11): `reused_and_traced_simulators_match_fresh_ones`. Shield steps are floored, not rounded (stage 4's mutation test): `shield_steps_are_exact`, which catches it. Without rapid fire, every unit fires once (stage 2 #10): I6. Determinism: `a_seed_gives_one_outcome`. Stage 5b's own risks are covered by `chain_counts_match_shot_by_shot_volleys`, `wipe_fix_up_matches_brute_force` and `production_engine_has_the_reference_distribution` (goal 1).
+
+Not converted: stage 3 #4 (unreached rounds count as misses in the headline) and #5 (cost-weighted rebuild error). They define metrics inside `validate`'s report. A property would need a second implementation of the same metric to compare with, so it would be circular.
+
+### Goal 4: invariants
+
+Proved means a complete argument here, or exhaustive checking over the stated domain. Tested means a property test with no counterexample found. I9 and I10 are also `debug_assert`s, so every debug test run checks them.
+
+| # | Invariant | Status |
+|---|---|---|
+| I1 | `killed[g] ≤ count[g]` | **Proved**: `alive` starts at `count` and only drops on the death of a living unit, and `take_shots` stops at 0. Tested |
+| I2 | `repaired ≤ killed`, and only for the defender's defenses | **Proved**: the per-unit path counts at most `lost` successes; the percentage path is `.min(lost)`; `repairs` skips other groups. Tested |
+| I3 | The winner is the side with survivors (draw if both or neither) | **Proved** by the `match` on the live counters in `fight`, and the empty and instant branches. Tested |
+| I4 | `rounds ≤ max_rounds`, one stats entry per round, and an early end only on a wipe-out | **Proved** from the loop's exits. Tested |
+| I5 | Per-round kills sum to the kills | **Proved**: round r records `start_r − alive_r`, and `start_{r+1} = alive_r`, so the sum telescopes. Tested |
+| I6 | Every living unit fires at least once a round; exactly once with no rapid fire | **Proved**: every unit fires its first shot (counted even after a wipe), and only chains add shots. Tested |
+| I7 | Strength is shots × whole damage, exact below 2⁵³ | **Proved**: damage is floored, and products and sums of integers below 2⁵³ are exact |
+| I8 | Absorbed ≤ the other side's strength, bit for bit | **Proved**: each term absorbed is at most its shot's damage (a bounce or a full absorb is the damage; a hull hit is the shield, which is less). The batched terms (fresh hits × fresh absorbed, living-hits binomial × damage) are bounded the same way, and post-wipe shots absorb nothing. Rounding is monotone and the bound is an integer sum below 2⁵³, so the float sum can't exceed it. Tested with exact `<=` |
+| I9 | Within a round: `hit + dead ≤ start`, `alive + dead = start`, `hit ≤ alive`, so `units[i]` never goes out of bounds | **Proved** by induction over shots: a fresh unit joining the hit run needs a fresh slot (`slot ≥ hit + dead`); a death moves one unit to the dead run. `debug_assert` |
+| I10 | Shield steps stay in 0–100 (the table mask is a no-op) | **Proved**: steps start at 0, become 100 on a hull hit, and grow by `min(lost, 100 − steps)`. `debug_assert` |
+| I11 | `below(n) < n`; bias at most n/2⁶⁴ per value | **Proved**: ⌊x n / 2⁶⁴⌋ ≤ (2⁶⁴ − 1) n / 2⁶⁴ < n, and each value has ⌊2⁶⁴/n⌋ or ⌈2⁶⁴/n⌉ preimages |
+| I12 | The geometric sampler never takes log 0 | **Proved**: `1 − next_f64()` lies in [2⁻⁵³, 1] |
+| I13 | Binomial ∈ [0, n]; multinomial conserves n | **Proved**: BTPE rejects y < 0 and y > n; the inversion walk can't return x > n, because the PMF recurrence hits 0 at n + 1, and it restarts past 110; the flip returns n − k with k ≤ n; the multinomial's last positive cell takes the remainder. Tested against the PMFs |
+| I14 | Debris is a whole number for whole-percent shares, so debris and moon chance are exact | **Proved**: every unit cost is a multiple of 100 (`every_cost_is_a_multiple_of_100`), so killed × cost × pct / 100 is an integer below 2⁵³. Tested against `u128`. Shares that aren't whole percents are applied as `x × share`, which is inexact by design |
+| I15 | Tech scaling is exact for whole percentages | **Proved** by exhaustion over 0–1000% on four units (`tests/engine.rs`), and tested on every unit from −100% to 1000% |
+| I16 | Shield table: exact maximum at 0 steps, 0 at 100, monotone, and exact whenever the value is whole | **Proved**: one correctly rounded division of an exact product for whole shields, and monotone rounding for fractional ones. Tested |
+| I17 | Step loss is ⌊damage × 100 / shield⌋ exactly, for whole stats up to 7·10¹³ | **Proved**: a non-integer quotient is at least 1/shield from an integer, which is more than its ulp in that range. Tested |
+| I18 | Determinism: a seed gives one outcome on any thread count; tracing and reuse change nothing | **Proved**: run i always uses `Rng::for_run(seed, i)`; the trace only reads counters; `reset` re-initialises every counter, and stored units are written before they are read. Tested |
+| I19 | The counted-state engine with volley sampling has the per-unit engine's outcome law | **Proved** by the argument in goal 1 (exchangeability; i.i.d. cells; independent groups given the counts; the exact arrangement walk), up to the float caveats. Tested three ways |
+| I20 | A winner named by instant calculation wins the simulated battle | **Tested** (256 random battles plus 5 historical ones), no counterexample. Not a theorem: random targeting can in principle spare a unit for six rounds. The 10⁴ shot margin makes that very unlikely, but it is not impossible |
+| I21 | Stage 4's unit slot `(group × 128) as u32` names the right group | **Counterexample**: it wraps from 2²⁵ groups on one side (for example 1.35 million ACS fleets of 25 types), so units land in the wrong group. Not run, since it needs more than 3 GB; the truncating cast is the proof. The new engine packs nothing |
+| I22 | Multinomial cell probabilities are in [0, 1] | **Proved** for whole weights (slot counts: the suffix sums are exact). Rapid-fire weights aren't whole, so suffix sums can round by about 1e-16; `.min(1.0)` keeps them probabilities |
+| I23 | The wipe walk always finds the wiping shot | **Proved**: it runs only when a side that was alive before the volley is dead after it, so some group has `wiped_at > 0`; every draw lands in a cell because the pool is the cells' sum |
