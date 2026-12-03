@@ -985,3 +985,62 @@ Every column is within seed noise of the baseline and of round 1.
 #### Round 2 next ideas
 
 Small and mid still miss 0.50×. In mid, about a quarter of the time goes to binomial sampling: inversion at about 55 ns a call and BTPE at about 50 ns. A cheaper binomial (BTRD, or inversion from the mode with a table) could cut that, provided it passes the high-power PMF test. `hits_until_wipe` takes about 6% of small. Most of mid's shots fall at fewer than one shot per living unit, where neither count-then-apply nor the first-hit marks apply.
+
+### Round 3
+
+Round 2 left small at 0.55× and mid at 0.58×. Profiling the round-2 build put the binomial at about a fifth of both, and mid's branchy ordered loop at 42%. Round 3 replaces the binomial's two heavy methods and takes the hull-hit branch out of the ordered loop. Every workload now meets 0.50×.
+
+**BTRS instead of BTPE.** From a mean of 10 the binomial uses Hörmann's transformed rejection with squeeze (BTRS, 1993, the variant TensorFlow and JAX ship). Its final test needs f(k) / f(m). Within 16 steps of the mode (and n < 2^32) it is a ratio of two products of whole terms, with no division or logarithm. Further out it uses Loader's saddle-point form (`ln_pmf`: `bd0` and `stirlerr`), which stays accurate at n = 2^40 where BTPE's Stirling form lost digits. Without the product path, BTRS was no faster than BTPE: 51 against 53 ns a call on mid's recorded mix. With it, the cost fell to 31 ns.
+
+**Bernoulli trials for small n.** A trial costs well under a nanosecond (the wyrand stream pipelines), so counting trials beats either algorithm up to n = 48, and up to n = 128 below a mean of 10, where the alternative is the BINV walk at about 55 ns. On mid's recorded mix the mean cost per call fell from 49 ns (round 2) to about 26 ns.
+
+**Branch-free hull hits in the ordered loop.** In mid, 64% of the ordered loop's strikes reach the hull. Whether one does flips as shields wear down, so the branch was mispredicted. `ordered_hits` now computes absorption, hull and shield with `select_unpredictable` and keeps one rare branch, for a kill or an explosion roll (13% of strikes). It draws exactly the same numbers as before: with the old loop and the new samplers, all 28 outcome hashes match the new loop's.
+
+**Zero-damage volleys.** A shooter group without damage and without rapid fire (probes) no longer splits its shots over the targets: `take_shots` draws nothing for them and the split can't change their number.
+
+**Exactness.** New tests:
+- `btrs_hat_and_squeeze_bound_the_pmf`: on a grid of 400,000 values of u for 19 (n, p), the hat must lie above an independent f(k) / f(m), and the squeeze below it. The cases run from a mean of exactly 10 to n = 2^40, with p from 1e-11 to ½. The hat margin settles near −4.6e-3 (in ln) from a standard deviation of about 10^4 on, so large n stays exact. Mutating α by 0.7% or v_r by 0.01 fails it.
+- `btrs_acceptance_ratios_match_the_pmf`: the product ratio and `ln_pmf` against the step-by-step sum, out to 30 standard deviations.
+- `stirlerr_matches_its_definition`: the table and series against 60-digit values.
+- `binomial_switches_match_their_pmf_at_high_power` (ignored): 5 × 10^7 draws in each of 18 cases on both sides of every switch (n = 48/49, n = 128/129 at a mean near 10, mean 9.999/10 for BINV/BTRS), with tiny p, n up to 2^33 and the p > ½ flip. Each case is checked by pooled chi-square, the largest cell |z|, and both tail cells (probabilities 4e-7 to 7e-3). The worst chi-square z is 3.27, in a Bernoulli case; four reruns on other seeds gave chi-square 18–28 on 28 df, so it was noise. The worst tail |z| is 2.89.
+
+While it was being written, the grid test reported a 1.5e-3 hat violation at (10^5, ½). The cause was a non-integer window bound in the test, not BTRS; the test now asserts its bounds are whole.
+
+**Hashes.** 24 of 28 were re-pinned, for the new binomial draws and the skipped zero-damage splits. All four instant hashes are unchanged.
+
+**Rejected:**
+- A per-thread cache of exact BINV CDF tables keyed by the exact (n, p bits), admitted on a key's second sighting and built from the walk's own partial sums so that a draw never depends on the cache. Once Bernoulli trials took the small-n calls it gained nothing on small, and it cost mid about 3%: almost every mid key is new, so each call paid for the lookup.
+- Drawing multinomials of up to 4 or 8 items one item at a time: no gain on mid, within noise.
+- Thinning dead slots from 1/16 dead instead of 1/4: small −1.5%, mid +2%.
+- Copying the generator into a local in `ordered_hits`: no gain.
+- Sending every group of 64 or more units to the branch-free loop: mid −1%, small +24%.
+- Leaving matter-3 volleys to the (now cheaper) ordered loop: mid +2.5%, small +2.5%.
+
+#### Round 3 speed
+
+Minimum of five interleaved per-process cycle measurements against `07951b0` (load average 25–34 during the runs).
+
+| Workload | 07951b0 cycles | Round 3 cycles | After / before | Round 2 | Target |
+|---|---:|---:|---:|---:|---|
+| small ×20,000, 1 thread | 503,576,511 | 236,231,206 | 0.4691 | 0.5498 | Met |
+| mid ×400, 1 thread | 541,646,852 | 262,729,898 | 0.4851 | 0.5824 | Met |
+| huge ×60, 1 thread | 489,916,202 | 166,098,135 | 0.3390 | 0.3758 | Met |
+| fodder ×24, 1 thread | 192,551,392 | 30,618,914 | 0.1590 | 0.1655 | Met |
+| corpus, 1,000 runs, 12 threads | 41,160,260,016 | 7,117,324,823 | 0.1729 | 0.1832 | Met |
+
+Mid has the least headroom. On this shared machine, repeated measurements of the same binary moved its ratio by about ±0.01.
+
+#### Round 3 accuracy
+
+`validate fixtures/battles --runs 1000 --seeds 5`:
+
+| Stratum | Winner | P(rnd) | loss-p | cov90 | loss-err | rnd-err | rnd-p | score | rk-p | rk-cov |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| All (193) | 99.5% | 99.1±0.0% | 0.934±0.001 | 98.4±0.6% | 0.2% | 18.4±0.2% | 0.520±0.002 | 0.987±0.000 | 0.672±0.001 | 90.6±0.3% |
+| Fight (15) | 93.3% | 87.9±0.2% | 0.924±0.001 | 98.2±0.6% | 0.2% | 18.4±0.2% | 0.520±0.002 | 0.835±0.000 | 0.672±0.001 | 90.6±0.3% |
+
+Every column is within seed noise of the baseline and of round 2.
+
+#### Round 3 next ideas
+
+In mid, the ordered loop is still the largest cost. Dead-slot and kill/roll branches remain, and the next step is to measure them with CPU counters. BINV is now used only for n > 128 at means below 10 (about 60 calls a run in mid). `hits_until_wipe` (about 5% of small) and the per-run `reset` are the remaining fixed costs in small.
