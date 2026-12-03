@@ -332,9 +332,9 @@ struct Pair {
     always_bounces: bool,
     /// Every hit on a living unit destroys it whatever its state ([`one_hit_kills`]).
     kills: bool,
-    /// A few hits destroy a fresh unit or bring it into explosion range, so what a shot does
-    /// is hard to predict ([`dense_hits`]). Only a choice of code path.
-    swift: bool,
+    /// The hits that destroy a fresh unit or bring it into explosion range ([`hits_to_matter`]).
+    /// Only a choice of code path.
+    matter: u32,
 }
 
 impl Volley {
@@ -357,7 +357,7 @@ impl Volley {
                     always_bounces: s.damage <= 0.0
                         || (rules.bounce == BounceRule::MaxShield && s.damage < g.bounce_below),
                     kills: one_hit_kills(s.damage, g),
-                    swift: hits_to_matter(s.damage, g, rules) <= 3,
+                    matter: hits_to_matter(s.damage, g, rules),
                 });
             }
         }
@@ -380,6 +380,14 @@ fn one_hit_kills(dmg: f64, g: &Group) -> bool {
 
 /// Roughly how many hits in a row a fresh unit of `g` takes from `dmg` before one can destroy
 /// it, up to 8 (`u32::MAX` beyond). Only picks a code path, so it ignores bounces.
+/// Whether what each shot of a volley does is hard to predict, so the branch-free
+/// [`dense_hits`] beats [`ordered_hits`]: every hit may destroy (or roll), or the volley is dense
+/// enough that units take the few hits that matter. Only a choice of code path.
+fn swift(pair: &Pair, shots: u64, alive: u64) -> bool {
+    shots < COUNTED_MIN * alive
+        && ((pair.matter == 1 && !pair.kills) || (pair.matter <= 3 && 2 * shots >= alive))
+}
+
 fn hits_to_matter(dmg: f64, g: &Group, rules: &Rules) -> u32 {
     let (mut hull, mut shield) = (g.hull, g.shield);
     for h in 1..=8 {
@@ -608,7 +616,9 @@ const TAIL_MAX: u64 = 192;
 /// counted first and then applied unit by unit ([`counted_hits`]).
 const COUNTED_MIN: u64 = 3;
 /// Shots per slot in one chunk of [`fodder_hits`] and [`counted_hits`].
-const CHUNK_PER_SLOT: u64 = 4;
+const CHUNK_PER_SLOT: u64 = 8;
+/// Shots whose slots [`dense_hits`] draws ahead of resolving them.
+const BATCH: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
@@ -1242,7 +1252,7 @@ fn take_shots<const STEP: bool>(
                     &mut scratch.hits,
                 )
             }
-        } else if !pair.swift {
+        } else if !swift(pair, shots, s.alive) {
             if current {
                 ordered_hits::<STEP, true>(
                     shots, slots, dmg, pair, s, units, g, table, rules, rng, absorbed,
@@ -1572,41 +1582,57 @@ fn dense_hits<const STEP: bool, const CURRENT: bool>(
         hull: 0.0,
         shield: units.first().map_or(0, |u| u.shield),
     });
+    // At most one kill a shot: the slots of the units destroyed, in order.
+    let cap = alive.min(shots as usize).max(1);
     killed_at.clear();
-    killed_at.resize(alive, 0);
+    killed_at.resize(cap, 0);
     let every_hit = rules.explosion == ExplosionCheck::EveryHit;
     let mut sum = 0.0;
     let mut killed = 0;
     let mut wipe = 0;
     let mut local = rng.clone();
-    for j in 1..=shots {
-        let slot = local.below(slots).min(len as u64) as usize;
-        let roll = local.next_f64();
-        let unit = units[slot];
-        let live = unit.hull > 0.0;
-        let (next, absorption, dies) =
-            resolve::<STEP, CURRENT>(unit, dmg, pair.lost, g, table, every_hit, roll);
-        units[slot] = next;
-        sum += std::hint::select_unpredictable(live, absorption, 0.0);
-        killed_at[killed.min(alive - 1)] = slot as u32;
-        killed += (live & dies) as usize;
-        if killed == alive {
-            wipe = j;
-            break;
+    // Shots go in batches: the batch's slots are drawn first and their units touched, so the
+    // memory loads overlap instead of waiting one after another.
+    let mut batch = [(0usize, 0.0f64); BATCH];
+    let mut touch = 0u64;
+    let mut done = 0;
+    'volley: while done < shots {
+        let size = (shots - done).min(BATCH as u64) as usize;
+        for b in &mut batch[..size] {
+            let slot = local.below(slots).min(len as u64) as usize;
+            touch ^= units[slot].shield;
+            *b = (slot, local.next_f64());
         }
+        for (i, &(slot, roll)) in batch[..size].iter().enumerate() {
+            let unit = units[slot];
+            let live = unit.hull > 0.0;
+            let (next, absorption, dies) =
+                resolve::<STEP, CURRENT>(unit, dmg, pair.lost, g, table, every_hit, roll);
+            units[slot] = next;
+            sum += std::hint::select_unpredictable(live, absorption, 0.0);
+            killed_at[killed.min(cap - 1)] = slot as u32;
+            killed += (live & dies) as usize;
+            if killed == alive {
+                wipe = done + i as u64 + 1;
+                break 'volley;
+            }
+        }
+        done += size as u64;
     }
+    std::hint::black_box(touch);
     *rng = local;
     *absorbed += sum;
     units.pop();
     if killed == alive {
         units.clear();
-    } else if killed > 0 {
-        if killed * 16 >= alive {
-            units.retain(|u| u.hull > 0.0);
-        } else {
-            let dead = &mut killed_at[..killed];
-            dead.sort_unstable_by(|a, b| b.cmp(a));
-            for &i in dead.iter() {
+    } else {
+        // Remove the destroyed: drop those at the end, then move the last unit, which lives,
+        // into each slot that is still in range.
+        for &i in &killed_at[..killed] {
+            while units.last().is_some_and(|u| u.hull <= 0.0) {
+                units.pop();
+            }
+            if (i as usize) < units.len() {
                 units.swap_remove(i as usize);
             }
         }
@@ -1771,10 +1797,19 @@ fn fodder_hits<const STEP: bool>(
         let chunk = chunk_size(shots - done, slots);
         first.clear();
         first.resize(slots as usize, u32::MAX);
-        for j in 0..chunk as u32 {
-            let f = &mut first[rng.below(slots) as usize];
-            *f = (*f).min(j);
+        let mut local = rng.clone();
+        if track_wipe {
+            for j in 0..chunk as u32 {
+                let f = &mut first[local.below(slots) as usize];
+                *f = (*f).min(j);
+            }
+        } else {
+            // Only whether a slot was hit matters.
+            for _ in 0..chunk {
+                first[local.below(slots) as usize] = 0;
+            }
         }
+        *rng = local;
         let alive = s.alive as usize;
         let mut live = 0;
         let mut last = 0;
@@ -2081,7 +2116,7 @@ mod tests {
             lost: 0,
             always_bounces: false,
             kills: false,
-            swift: false,
+            matter: u32::MAX,
         };
         let row = [pair(0.8), pair(0.0), pair(0.95), pair(0.5)];
         let slots = 60;
