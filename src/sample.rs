@@ -684,6 +684,55 @@ mod tests {
         }
     }
 
+    /// Stage 6 review: the Poisson sampler alone, at 10^8 draws per mean, so a cell error of a
+    /// few 1e-5 (the size of stage 5c's BTPE bug) shows: inversion just below 10, PTRS just
+    /// above, its exact log-factorial below k = 16 and Stirling above, and the series deviance
+    /// near the mode at large means.
+    #[test]
+    #[ignore = "slow: run with --release"]
+    fn poisson_matches_its_pmf_at_high_power() {
+        const DRAWS: u64 = 100_000_000;
+        let mut rng = Rng::new(4242);
+        let mut failures = Vec::new();
+        for mean in [
+            9.999_f64, 10.0, 10.5, 12.0, 15.5, 16.0, 25.0, 100.0, 1e4, 1e6,
+        ] {
+            let end = (mean + 14.0 * mean.sqrt() + 30.0) as usize;
+            let probs: Vec<f64> = (0..=end)
+                .map(|k| (k as f64 * mean.ln() - mean - libm::lgamma(k as f64 + 1.0)).exp())
+                .collect();
+            let mut counts = vec![0u64; end + 2];
+            for _ in 0..DRAWS {
+                counts[(poisson(&mut rng, mean) as usize).min(end + 1)] += 1;
+            }
+            // Per cell z, and a chi-square over cells pooled to at least 20 expected.
+            let (mut stat, mut df, mut z_max) = (0.0, 0usize, 0.0f64);
+            let (mut e_acc, mut o_acc) = (0.0, 0.0);
+            for (k, &p) in probs.iter().enumerate() {
+                let e = p * DRAWS as f64;
+                if e >= 20.0 {
+                    z_max = z_max.max((counts[k] as f64 - e).abs() / e.sqrt());
+                }
+                e_acc += e;
+                o_acc += counts[k] as f64;
+                if e_acc >= 20.0 {
+                    stat += (o_acc - e_acc).powi(2) / e_acc;
+                    df += 1;
+                    (e_acc, o_acc) = (0.0, 0.0);
+                }
+            }
+            o_acc += counts[end + 1] as f64;
+            stat += (o_acc - e_acc).powi(2) / e_acc.max(1e-9);
+            let z_chi = (stat - df as f64) / (2.0 * df as f64).sqrt();
+            let line = format!("poisson({mean}): chi2 {stat:.0} on {df} df (z {z_chi:.2}), max cell |z| {z_max:.2}");
+            eprintln!("{line}");
+            if z_chi > 6.0 || z_max > 5.5 {
+                failures.push(line);
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     #[test]
     fn binomial_matches_its_pmf() {
         // Every code path: Bernoulli (n ≤ 8), inversion (mean < 10), BTPE, and the p > 0.5 flip.

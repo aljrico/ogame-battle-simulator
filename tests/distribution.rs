@@ -385,6 +385,99 @@ fn production_engine_has_the_reference_distribution_at_25x() {
     check_all(25);
 }
 
+/// Stage 6 review: battles whose target groups hold 2,048 units or more, so they start as
+/// buckets of identical states (`BUCKET_MIN`). Each aims at one part of the bucket path:
+/// several hits per unit with explosion rolls between them, shield steps, current-shield
+/// bounces, a rapid-fire volley that wipes a bucketed side (the batches must leave the last
+/// kill to the shot-by-shot walk), and states carried over rounds and merged back.
+fn bucketed() -> Vec<(&'static str, Battle, Rules)> {
+    let d = Rules::default;
+    let rl = || battle(&[(204, 16_000)], &[(401, 2_500)], 0.0);
+    let multi_round = || battle(&[(205, 2_200)], &[(401, 2_500), (402, 300)], 50.0);
+    vec![
+        ("bucketed launchers take ~6 hits", rl(), d()),
+        (
+            "bucketed launchers, current-shield bounce",
+            rl(),
+            rules_variant(1),
+        ),
+        (
+            "bucketed launchers, hull-only explosions",
+            rl(),
+            rules_variant(2),
+        ),
+        ("bucketed launchers, no steps", rl(), rules_variant(3)),
+        ("bucketed launchers, float stats", rl(), rules_variant(5)),
+        ("bucketed launchers, no explosions", rl(), rules_variant(6)),
+        (
+            "bucketed launchers, explode below 1",
+            rl(),
+            rules_variant(7),
+        ),
+        (
+            "bucketed fighters lose shield steps to cargos",
+            battle(&[(202, 3_000), (204, 3_000)], &[(205, 2_100)], 0.0),
+            d(),
+        ),
+        (
+            "cruisers wipe 2,100 light fighters",
+            battle(&[(206, 1_500)], &[(204, 2_100)], 0.0),
+            d(),
+        ),
+        (
+            "cruisers vs 2,100 light fighters, chains on dead targets",
+            battle(&[(206, 1_500)], &[(204, 2_100)], 0.0),
+            rules_variant(4),
+        ),
+        (
+            "deathstars near a wipe of bucketed probes and satellites",
+            battle(&[(214, 40)], &[(210, 3_000), (212, 2_500)], 0.0),
+            d(),
+        ),
+        (
+            "cargos' shots stop bouncing off stripped battleships",
+            battle(&[(207, 2_100)], &[(204, 2_500), (212, 2_500)], 0.0),
+            rules_variant(1),
+        ),
+        (
+            "ACS: two fleets each side, bucketed on both",
+            Battle {
+                attackers: vec![
+                    fleet(0.0, &[(204, 6_000), (206, 300)]),
+                    fleet(100.0, &[(204, 5_000)]),
+                ],
+                defenders: vec![
+                    fleet(0.0, &[(401, 2_500)]),
+                    fleet(50.0, &[(401, 2_100), (402, 400)]),
+                ],
+            },
+            d(),
+        ),
+        ("bucketed states across six rounds", multi_round(), d()),
+        (
+            "bucketed states across six rounds, float stats",
+            multi_round(),
+            rules_variant(5),
+        ),
+    ]
+}
+
+#[test]
+#[ignore = "slow: run with --release"]
+fn bucketed_groups_have_the_reference_distribution() {
+    let mut failures = Vec::new();
+    let (mut fields, mut p_min) = (0, 1.0f64);
+    for (i, (name, b, rules)) in bucketed().into_iter().enumerate() {
+        let (f, p, n) = compare(name, &b, &rules, 10_000, 500 + i as u64);
+        eprintln!("{name}: smallest p {p:.2e}");
+        failures.extend(f);
+        fields += n;
+        p_min = p_min.min(p);
+    }
+    eprintln!("{fields} fields, smallest p-value {p_min:.2e}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn chi2_p_matches_known_values() {
     // Upper-tail quantiles of the chi-square distribution.
