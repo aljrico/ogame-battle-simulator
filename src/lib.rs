@@ -27,6 +27,7 @@ pub mod json;
 pub mod mc;
 pub mod model;
 pub mod rng;
+pub mod sample;
 pub mod scenarios;
 
 pub use engine::{

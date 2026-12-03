@@ -5,50 +5,13 @@
 //! If a rule change alters outcomes on purpose, the test prints the new table: paste it
 //! over `EXPECTED` in the same commit, and say why in the commit message.
 
+mod common;
+
+use common::{reference, Fnv};
 use ogame_battle_simulator::{
     scenarios, Battle, BounceRule, ExplosionCheck, Fleet, Outcome, Prepared, Rng, Rules, Simulator,
-    Tech, Winner,
+    Tech,
 };
-
-/// FNV-1a, 64-bit: tiny and stable across Rust versions (`DefaultHasher` isn't).
-struct Fnv(u64);
-
-impl Fnv {
-    fn new() -> Self {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-    fn bytes(&mut self, b: &[u8]) {
-        for &x in b {
-            self.0 = (self.0 ^ x as u64).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    fn u64(&mut self, x: u64) {
-        self.bytes(&x.to_le_bytes());
-    }
-    fn f64(&mut self, x: f64) {
-        self.u64(x.to_bits());
-    }
-    fn outcome(&mut self, o: &Outcome) {
-        self.u64(match o.winner {
-            Winner::Attacker => 0,
-            Winner::Defender => 1,
-            Winner::Draw => 2,
-        });
-        self.u64(o.rounds as u64);
-        self.u64(o.instant as u64);
-        for v in [&o.killed, &o.repaired, &o.round_killed] {
-            self.u64(v.len() as u64);
-            v.iter().for_each(|&x| self.u64(x));
-        }
-        for r in &o.round_stats {
-            for s in [r.attacker, r.defender] {
-                self.f64(s.strength);
-                self.u64(s.hits);
-                self.f64(s.absorbed);
-            }
-        }
-    }
-}
 
 /// Probes with fractional shields against plasma turrets at +100%: under float stats the
 /// probe shields are 0.02, the smallest shields any unit has.
@@ -127,8 +90,42 @@ fn variants() -> Vec<(&'static str, Rules)> {
     ]
 }
 
-/// (scenario, rules variant, hash of every outcome).
+/// (scenario, rules variant, hash of every outcome). Stage 5b changed every hash but the
+/// instant battle's: the volley sampler draws its random numbers in a different order than
+/// the per-unit engine, with the same outcome distribution ().
 const EXPECTED: &[(&str, &str, u64)] = &[
+    ("small", "default", 0x4ec9ef430e4ecc74),
+    ("small", "no-steps", 0x15b5f1a9182b494c),
+    ("small", "float-steps", 0x4ec9ef430e4ecc74),
+    ("small", "float-classic", 0x33a56c4fdd07581a),
+    ("mid", "default", 0x2beb96d611b02c7c),
+    ("mid", "no-steps", 0xc48ac1c9ee52fe0b),
+    ("mid", "float-steps", 0x4d142f2fed8980ad),
+    ("mid", "float-classic", 0x66a170e484623233),
+    ("huge", "default", 0x3d5c0be177a7a38c),
+    ("huge", "no-steps", 0xdc1930160f4f7a17),
+    ("huge", "float-steps", 0x3d5c0be177a7a38c),
+    ("huge", "float-classic", 0xe784d223efe724dd),
+    ("fodder", "default", 0xe750c39a3c2d498a),
+    ("fodder", "no-steps", 0xe750c39a3c2d498a),
+    ("fodder", "float-steps", 0xe750c39a3c2d498a),
+    ("fodder", "float-classic", 0x3611f6b1662a7aeb),
+    ("probes", "default", 0x3909e134b349c0b3),
+    ("probes", "no-steps", 0x3909e134b349c0b3),
+    ("probes", "float-steps", 0x10325766fb359b42),
+    ("probes", "float-classic", 0x10325766fb359b42),
+    ("mixed", "default", 0xeef33350b4861dba),
+    ("mixed", "no-steps", 0xf6986f6e74a01889),
+    ("mixed", "float-steps", 0x877b5ddc78396237),
+    ("mixed", "float-classic", 0xfdba34e13e43f692),
+    ("instant", "default", 0x47ec45f602ef52e4),
+    ("instant", "no-steps", 0x47ec45f602ef52e4),
+    ("instant", "float-steps", 0x47ec45f602ef52e4),
+    ("instant", "float-classic", 0xbe140fb6265c4d5f),
+];
+
+/// The outcomes of the stage 4 per-unit engine (commit `4eb1b9a`), frozen.
+const STAGE4: &[(&str, &str, u64)] = &[
     ("small", "default", 0x0c55166891dbcd71),
     ("small", "no-steps", 0x4746bd75f90ee204),
     ("small", "float-steps", 0x0c55166891dbcd71),
@@ -159,8 +156,7 @@ const EXPECTED: &[(&str, &str, u64)] = &[
     ("instant", "float-classic", 0xb55764fa6174d232),
 ];
 
-#[test]
-fn outcomes_are_pinned() {
+fn battles() -> Vec<(&'static str, Battle, u64)> {
     let mut battles: Vec<(&str, Battle, u64)> = scenarios::NAMES
         .iter()
         .map(|&n| {
@@ -180,16 +176,19 @@ fn outcomes_are_pinned() {
         .unwrap()
         .instant()
         .is_some());
+    battles
+}
 
+/// Hashes every pinned battle under every rule variant with `run`, and compares with
+/// `expected`.
+fn check(expected: &[(&str, &str, u64)], mut run: impl FnMut(&Prepared, &mut Rng) -> Outcome) {
     let mut got = Vec::new();
-    for (name, battle, runs) in &battles {
+    for (name, battle, runs) in &battles() {
         for (label, rules) in variants() {
             let prep = Prepared::new(battle, &rules).unwrap();
-            let mut h = Fnv::new();
-            // Traced, so the per-round kills are pinned too; the stream is the same.
-            let mut sim = Simulator::traced();
+            let mut h = Fnv::default();
             for i in 0..*runs {
-                h.outcome(&sim.run(&prep, &mut Rng::for_run(7, i)));
+                h.outcome(&run(&prep, &mut Rng::for_run(7, i)));
             }
             got.push((*name, label, h.0));
         }
@@ -198,14 +197,28 @@ fn outcomes_are_pinned() {
         .iter()
         .map(|(n, l, h)| format!("    ({n:?}, {l:?}, {h:#018x}),\n"))
         .collect();
-    let same = got.len() == EXPECTED.len()
+    let same = got.len() == expected.len()
         && got
             .iter()
-            .zip(EXPECTED)
+            .zip(expected)
             .all(|((n, l, h), (en, el, eh))| n == en && l == el && h == eh);
     assert!(
         same,
-        "simulated outcomes changed. If that is intended (a rule change), replace EXPECTED \
+        "simulated outcomes changed. If that is intended (a rule change), replace the table \
          with:\n{table}"
     );
+}
+
+#[test]
+fn outcomes_are_pinned() {
+    // Traced, so the per-round kills are pinned too; the stream is the same.
+    let mut sim = Simulator::traced();
+    check(EXPECTED, |p, rng| sim.run(p, rng));
+}
+
+/// The reference engine reproduces every outcome of the stage 4 engine bit for bit: it is
+/// the per-unit engine the production engine is checked against (`tests/properties.rs`).
+#[test]
+fn reference_engine_is_the_per_unit_engine() {
+    check(STAGE4, |p, rng| reference::run(p, rng, true));
 }

@@ -18,6 +18,7 @@ parallel = ["dep:rayon"]
 json = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
+libm = "0.2"
 rayon = { version = "1.10", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -27,6 +28,7 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "obs"
